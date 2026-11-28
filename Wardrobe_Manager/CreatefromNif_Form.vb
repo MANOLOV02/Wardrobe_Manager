@@ -265,7 +265,7 @@ Public Class Create_from_Nif_Form
             For Each shap In selected_slider.NIFContent.GetShapes
 
                 ' Ola 7e (p7e-01): the loader's one law (TakesShape: a class it takes and a shader with a material), as the material
-                ' dictionary and NifRenderableShape.FromNif read it - a water or Fallout 4 sky shape has no material and is not taken.
+                ' dictionary and NifRenderableShape.FromNif read it - a water or sky shape has no material and is not taken.
                 Dim toma = selected_slider.NIFContent.TakesShape(shap)
 #If DEBUG Then
                 ' Ola 7e tester (WmMismaEscenaGate --create-from-nif): HEAD's filter, the class alone (p7e-01 undone).

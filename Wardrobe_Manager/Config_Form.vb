@@ -831,10 +831,17 @@ Public Class Config_Form
     ''' <c>.exe</c> del juego y el botón «Auto» de esta fila —, y por eso está acá una sola vez: son la
     ''' misma respuesta y no pueden divergir.</summary>
     Private Function RutaDelEsqueletoPorDefecto() As String
-        Dim pathS As String = If(Config_App.Current.Game = Config_App.Game_Enum.Fallout4, "Tools", "CalienteTools")
-        Dim skel As String = If(Config_App.Current.Game = Config_App.Game_Enum.Fallout4,
+        Return EsqueletoPorDefecto(TextBox1.Text, Config_App.Current.Game)
+    End Function
+
+    ''' <summary>La ley de <see cref="RutaDelEsqueletoPorDefecto"/> con el exe del juego y el juego como entrada: la usa también
+    ''' WmMismaEscenaGate --mode capture, que dibuja la vista de WM con el esqueleto que esta pantalla le pone a una configuración sin
+    ''' esqueleto (S5 F2 p2d).</summary>
+    Public Shared Function EsqueletoPorDefecto(exeDelJuego As String, juego As Config_App.Game_Enum) As String
+        Dim pathS As String = If(juego = Config_App.Game_Enum.Fallout4, "Tools", "CalienteTools")
+        Dim skel As String = If(juego = Config_App.Game_Enum.Fallout4,
                                 "res\skeleton_fo4.nif", "res\skeleton_female_sse.nif")
-        Return IO.Path.Combine(IO.Path.GetDirectoryName(TextBox1.Text), "Data\" & pathS & "\Bodyslide\" & skel)
+        Return IO.Path.Combine(IO.Path.GetDirectoryName(exeDelJuego), "Data\" & pathS & "\Bodyslide\" & skel)
     End Function
 
     ''' <summary>«Auto» de la fila del esqueleto: vuelve al que trae BodySlide, que es el valor por

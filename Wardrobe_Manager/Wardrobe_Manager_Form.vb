@@ -2577,9 +2577,9 @@ Public Class Wardrobe_Manager_Form
                                                              End Try
                                                          End Sub
 
-        ' "Draw hidden segments" defaults ON in WM via the lib's Setting_DrawHiddenSegments default (True):
-        ' a WM config without the key deserializes to True, and a saved True/False is respected. No WM
-        ' startup override needed. (NPC_Manager forces it False — it needs the per-segment occlusion.)
+        ' S5 F4.6 (D-S5-3, P-1) and rev-98: WM previews loose pieces - the checkbox "Render hidden segments" of the loose view class starts
+        ' ON in every app (Config_App.LooseViewDefault: everything drawn, with the notice of what the game hides); a saved choice is
+        ' respected (P-S5-9). WM declares no DefaultDrawHiddenSegments: it has no composite view.
         ' WM es un EDITOR: muestra todo, como OutfitStudio. Ver Config_App.DefaultShowHelperShapes.
         Config_App.DefaultShowHelperShapes = True
         Config_App.LoadConfig()
@@ -3449,10 +3449,11 @@ Public Class Wardrobe_Manager_Form
     End Class
 
     Private Sub Button7_Click(sender As Object, e As EventArgs) Handles ButtonLightRigSettings.Click
-        ' WM SI puede editar Draw hidden segments: es su toggle de inspeccion. Ver AllowHiddenSegments.
+        ' S5 F4.6: la casilla "Render hidden segments" esta habilitada en las tres apps (D-S5-3); su default lo declara Form_Load.
         ' ⛔ Using: ShowDialog NO dispone el form. Sin esto, cada apertura del dialogo compartido filtra
         ' los handles de una pestana entera de NUD, sliders y swatches; el Finally solo saca handlers.
-        Using lightfirn As New LightRigForm
+        ' rev-98: every view of WM is a loose piece (D-S5-19): the dialog's box is the loose class's.
+        Using lightfirn As New LightRigForm(HiddenSegmentsView.Loose)
             AddHandler lightfirn.LightsChanged, AddressOf OnLightRigChanged
             AddHandler lightfirn.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
             Try

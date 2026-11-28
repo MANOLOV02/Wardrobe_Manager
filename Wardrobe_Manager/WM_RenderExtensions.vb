@@ -245,6 +245,8 @@ Public Module WM_RenderExtensions
         ' Fill the intent — the pipeline decides HOW based on dirty flags.
         Dim intent = ctrl.Intent
         intent.Shapes = seleccionado.Shapes
+        ' S5 X16 (D-S5-19: as the file): the set's NIF, so the shapes the loader leaves out are in the frame's notice also when it gives none.
+        intent.SourceNifs = If(seleccionado.NIFContent Is Nothing, Nothing, {seleccionado.NIFContent})
         intent.FloorOffset = -seleccionado.HighHeelHeight
         intent.RecalculateNormals = ctrl.Model.RecalculateNormals
         intent.SkeletonResolver = Nothing  ' default skeleton resolver

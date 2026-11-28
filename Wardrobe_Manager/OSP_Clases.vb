@@ -5325,19 +5325,21 @@ Public Class Shape_class
 
     ''' <summary>Ver <see cref="IRenderableShape.OccluderConDispositivo"/>. WM previsualiza una prenda SIN
     ''' actor: no hay tabla de biped, así que el slot occluder está vacío y el estado del motor con los dos
-    ''' punteros nulos es False. Con eso el antebrazo 60 se dibuja y su variante 160 no, que es lo mismo que
-    ''' hacía WM antes de que esta ley existiera.</summary>
+    ''' punteros nulos es False. S5 F4.4: en la vista suelta el resolver de la puesta no corre (SegmentVisibilityLaw).</summary>
     Public Property OccluderConDispositivo As Boolean = False Implements IRenderableShape.OccluderConDispositivo
 
-    ''' <summary>Ver <see cref="IRenderableShape.OccluderSlotMask"/>. WM previsualiza una prenda SIN actor,
-    ''' así que no hay RACE de la que leer el campo. La referencia de la previsualización es la raza humana,
-    ''' que declara el slot 60 (medido: <c>HumanRace 00013746</c> trae <c>RACE.DATA+0x80 = 30</c> ⇒ biped 60),
-    ''' y de ahí sale este valor. Es una decisión de PRODUCTO de WM —qué actor se está imaginando el autor
-    ''' cuando mira la prenda—, no una ley del motor: en NPC Manager el valor sale de la raza del NPC.
-    ''' <para>Lo que fija: el par de segmentos 60/160 del antebrazo (el swap de acomodación del Pipboy) se
-    ''' resuelve como en un NPC humano SIN Pipboy — se dibuja el 60 y se oculta el 160. Sin esto los dos se
-    ''' dibujarían encima.</para></summary>
-    Public Property OccluderSlotMask As UInteger = BipedSlots.SlotBitPipboy Implements IRenderableShape.OccluderSlotMask
+    ''' <summary>S5 F2.1, see <see cref="IRenderableShape.ActorAssembly"/>: Wardrobe Manager previews loose pieces, without an actor
+    ''' (P-1 of S5, decided 14-nov), so every project shape is Loose; between the NIFs, the host's order (D-S5-2).</summary>
+    Public Property ActorAssembly As ActorAssembly = ActorAssembly.Loose Implements IRenderableShape.ActorAssembly
+    ''' <summary>S5 F7g (D-S5-20): a project shape is loose (no connect point mounts it): always Nothing.</summary>
+    Public Property ConnectPointMount As ConnectPointMount Implements IRenderableShape.ConnectPointMount
+
+    ''' <summary>Ver <see cref="IRenderableShape.OccluderSlotMask"/>. WM previsualiza una prenda SIN actor: no hay RACE de la que leer el
+    ''' campo, asi que vale 0 (la raza no reserva ninguno). S5 F4.4 (P-1, decision del usuario 14-nov-2026; fo4_suelta_re 1.3): el juego no
+    ''' oculta NINGUN segmento de una pieza suelta - tampoco el 160 del antebrazo -, asi que WM dibuja el 60 y el 160 (antes este valor era
+    ''' <c>BipedSlots.SlotBitPipboy</c> y ocultaba el 160 de 137 NIF del corpus, fo4_suelta_re 3). La vista suelta no corre el resolver de la
+    ''' puesta (SegmentVisibilityLaw, Not GameAttachLaw.IsActorPiece: rev-109).</summary>
+    Public Property OccluderSlotMask As UInteger = 0UI Implements IRenderableShape.OccluderSlotMask
 
     ''' <summary>Ver <see cref="IRenderableShape.OcclusionAsWornItem"/>. WM se queda en el camino de head
     ''' part (False): sin actor no hay dueño de slot contra el cual comparar, así que ninguna partición
@@ -5659,7 +5661,11 @@ Public Class Shape_class
 
     Private _gameAttach As GameAttachKind = GameAttachKind.BipedWorn
     ''' <summary>Ola 7b, see <see cref="IRenderableShape.GameAttach"/>: a project shape builds an outfit piece, the model of an ARMA the game
-    ''' puts on through the biped (BipedWorn); the project's source NIF decides a Fallout 4 *_faceBones.nif (GameAttachLaw.Resolve).</summary>
+    ''' puts on through the biped (BipedWorn: the host's declared path); the project's source NIF decides a Fallout 4 *_faceBones.nif
+    ''' (GameAttachLaw.Resolve). S5 F7f (user decision D-S5-19 of 23-nov-2026, "Wardrobe Manager siempre como el archivo, tambien con la
+    ''' prenda sobre el cuerpo del preset"): the piece is LOOSE (ActorAssembly Loose: no actor puts it on), so no worn law applies
+    ''' (GameAttachLaw.IsActorPiece, the one trigger); the declared path only gives Q1's notice of the shapes the biped would leave out when
+    ''' worn (GameAttachLaw.LooseAttachNoticeOf) - a loose piece no host declares worn (Nif Explorer, the selectors) gets none.</summary>
     Public Property GameAttach As GameAttachKind Implements IRenderableShape.GameAttach
         Get
             Return GameAttachLaw.Resolve(ParentSliderSet?.SourceFileFullPath, IR_NifContent, _gameAttach)
