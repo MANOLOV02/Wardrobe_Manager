@@ -838,10 +838,8 @@ Public Class Config_Form
     ''' WmMismaEscenaGate --mode capture, que dibuja la vista de WM con el esqueleto que esta pantalla le pone a una configuración sin
     ''' esqueleto (S5 F2 p2d).</summary>
     Public Shared Function EsqueletoPorDefecto(exeDelJuego As String, juego As Config_App.Game_Enum) As String
-        Dim pathS As String = If(juego = Config_App.Game_Enum.Fallout4, "Tools", "CalienteTools")
-        Dim skel As String = If(juego = Config_App.Game_Enum.Fallout4,
-                                "res\skeleton_fo4.nif", "res\skeleton_female_sse.nif")
-        Return IO.Path.Combine(IO.Path.GetDirectoryName(exeDelJuego), "Data\" & pathS & "\Bodyslide\" & skel)
+        ' the law lives in the library (shadows v3 F5b: the shadows harness's loose piece takes the same skeleton)
+        Return SkeletonInstance.PieceViewSkeletonPath(exeDelJuego, juego)
     End Function
 
     ''' <summary>«Auto» de la fila del esqueleto: vuelve al que trae BodySlide, que es el valor por

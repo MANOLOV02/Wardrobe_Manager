@@ -3454,6 +3454,8 @@ Public Class Wardrobe_Manager_Form
         ' los handles de una pestana entera de NUD, sliders y swatches; el Finally solo saca handlers.
         ' rev-98: every view of WM is a loose piece (D-S5-19): the dialog's box is the loose class's.
         Using lightfirn As New LightRigForm(HiddenSegmentsView.Loose)
+            ' shadows v3 §10.5 #8: the active view's size, for the memory notice's line of the visibility target (and Skyrim SE's AO intermediate)
+            If preview_Control IsNot Nothing Then lightfirn.ActiveViewSize = preview_Control.ClientSize
             AddHandler lightfirn.LightsChanged, AddressOf OnLightRigChanged
             AddHandler lightfirn.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
             Try
