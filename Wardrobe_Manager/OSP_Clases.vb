@@ -4438,14 +4438,15 @@ Public Class SliderSet_Class
     ''' víctimas y después se borran los bloques por objeto; <c>RemoveBlock</c> suelta la referencia
     ''' correcta de cada lista y renumera el resto. ⛔ Nada de <c>RemoveBlockRef</c>: borra por POSICIÓN,
     ''' no por índice de bloque, y soltaba OTRO extra data que después se borraba
-    ''' (Tools\ExtraDataUnlinkGate: MScoat.nif perdía la tela).</summary>
+    ''' (Tools\ExtraDataUnlinkGate: MScoat.nif perdía la tela). El nombre se compara como el juego (auditoría r3 de S6, au-25: el pool
+    ''' no distingue mayúsculas), con el dueño Nifcontent_Class_Manolo.MismoNombreDeExtraData: un «hh_offset» viejo también se va.</summary>
     Private Function RemoveHHOffsetFromNif(NIF As Nifcontent_Class_Manolo) As Boolean
         Dim victims As New List(Of NiFloatExtraData)
         Dim root = NIF.GetRootNode()
         If Not IsNothing(root) AndAlso Not IsNothing(root.ExtraDataList) Then
             For Each edr In root.ExtraDataList.References.ToList
                 Dim ed = TryCast(NIF.Blocks(edr.Index), NiFloatExtraData)
-                If Not IsNothing(ed) AndAlso Not IsNothing(ed.Name) AndAlso ed.Name.String = "HH_OFFSET" Then
+                If Not IsNothing(ed) AndAlso Nifcontent_Class_Manolo.MismoNombreDeExtraData(ed.Name?.String, "HH_OFFSET") Then
                     victims.Add(ed)
                 End If
             Next
@@ -4454,7 +4455,7 @@ Public Class SliderSet_Class
             If IsNothing(shap) OrElse IsNothing(shap.ExtraDataList) Then Continue For
             For Each edr In shap.ExtraDataList.References.ToList
                 Dim ed = TryCast(NIF.Blocks(edr.Index), NiFloatExtraData)
-                If Not IsNothing(ed) AndAlso Not IsNothing(ed.Name) AndAlso ed.Name.String = "HH_OFFSET" Then
+                If Not IsNothing(ed) AndAlso Nifcontent_Class_Manolo.MismoNombreDeExtraData(ed.Name?.String, "HH_OFFSET") Then
                     victims.Add(ed)
                 End If
             Next
@@ -5333,6 +5334,8 @@ Public Class Shape_class
     Public Property ActorAssembly As ActorAssembly = ActorAssembly.Loose Implements IRenderableShape.ActorAssembly
     ''' <summary>S5 F7g (D-S5-20): a project shape is loose (no connect point mounts it): always Nothing.</summary>
     Public Property ConnectPointMount As ConnectPointMount Implements IRenderableShape.ConnectPointMount
+    ''' <summary>Ola SSE S6 3.5b (IRenderableShape.EngineDynamicLoad): a project shape is loose (the biped puts nothing on): always Nothing.</summary>
+    Public Property EngineDynamicLoad As Boolean? Implements IRenderableShape.EngineDynamicLoad
 
     ''' <summary>Ver <see cref="IRenderableShape.OccluderSlotMask"/>. WM previsualiza una prenda SIN actor: no hay RACE de la que leer el
     ''' campo, asi que vale 0 (la raza no reserva ninguno). S5 F4.4 (P-1, decision del usuario 14-nov-2026; fo4_suelta_re 1.3): el juego no
