@@ -2,6 +2,7 @@
 Imports NiflySharp
 Imports NiflySharp.Blocks
 Imports NiflySharp.Structs
+Imports Matrix4d = OpenTK.Mathematics.Matrix4d
 
 ''' <summary>
 ''' Merges donorShapes into targetShape in-memory:
@@ -149,17 +150,16 @@ Public Class MergeShapesHelper
             Next
         End If
 
-        ' ── 1c. RECONCILIAR EL SISTEMA DE COORDENADAS ─────────────────────────
-        ' ⛔ VA ANTES DEL SNAPSHOT, y esa es toda la gracia: el paso 2 concatena los vertices del donante
-        ' en el buffer del target TAL CUAL. Si los dos espacios no coinciden, lo que se concatena son
-        ' numeros de otro sistema de coordenadas y la prenda aparece 120 u para arriba.
-        ' SYNC: OutfitProject::PrepareCopyGeo (OutfitProject.cpp:5305-5311, commit cb77cf5b del 15-ago-2026).
-        ' El predicado y los cuatro pasos viven en EspacioDeShape — ver su doc para la medicion y el costo.
-        ' Con varios donantes el bucle es exacto: llevar el target a global es IDEMPOTENTE (despues de la
-        ' primera vez su shapeToGlobal ES identidad y LlevarAGlobal devuelve False sin tocar nada).
-        For Each donorEspacio In donorShapes
-            EspacioDeShape.ReconciliarSiDifieren(targetShape, donorEspacio, sliderSet)
-        Next
+        ' ── 1c. WHERE THE GAME DRAWS (pre-S7 paso 14, decisions of the user of 16-dic: the reference is the game) ──
+        ' Step 2 appends the donor's vertices to the target's buffer. Each one is first taken, bone by bone, from where the game draws it in
+        ' the donor to the coordinates the merged shape needs for the game to draw it at the same place (EspacioDeShape.TraspasarDonante):
+        ' the merged skin draws it with the target's palette on a bone both share and with the donor's own on the donor's other bones. A
+        ' vertex drawn with the same bits in both is not touched; the target is never moved. Computed before any geometry changes.
+        Dim espacios = EspacioDeShape.EspaciosDibujados(donorShapes.Concat({targetShape}), sliderSet)
+        Dim espTarget = espacios(targetShape)
+        Dim nTargetBones As Integer = If(targetSkin IsNot Nothing, targetSkin.Bones.Indices.Count,
+                                         If(niSkinInst IsNot Nothing, niSkinInst.Bones.Indices.Count, 0))
+        Dim mapasDonante As New List(Of EspacioDeShape.Traspaso())()
 
         ' ── 2. Snapshot target + donors polymorphically, compute donor vertex offsets ──
         Dim donorOffsets As New List(Of Integer)()
@@ -186,6 +186,16 @@ Public Class MergeShapesHelper
             Dim donorArrays = SkinningHelper.SnapshotSeparateArrays(donorShapes(di).IR_Geometry)
             Dim effectiveRemap = donorBoneRemaps(di)
             If effectiveRemap.Count = 0 AndAlso niDonorBoneRemaps IsNot Nothing Then effectiveRemap = niDonorBoneRemaps(di)
+            ' 1c: the donor's vertices to the target's coordinates through the drawn space (before its bone indices are remapped)
+            Dim espD = espacios(donorShapes(di))
+            Dim remapLocal = effectiveRemap
+            Dim fusionada As Func(Of Integer, Matrix4d) =
+                Function(l As Integer) As Matrix4d
+                    Dim m As Integer
+                    If remapLocal.TryGetValue(l, m) AndAlso m < nTargetBones Then Return espTarget.Paleta(m)
+                    Return espD.Paleta(l)
+                End Function
+            mapasDonante.Add(EspacioDeShape.TraspasarDonante(espD, espTarget, fusionada, donorArrays))
             If donorArrays.Skinning.HasValue AndAlso effectiveRemap.Count > 0 Then
                 Dim sk = donorArrays.Skinning.Value
                 If sk.BoneIndices IsNot Nothing Then
@@ -373,11 +383,17 @@ Public Class MergeShapesHelper
                     donorDatas = donorDatas.Where(Function(d) d.Islocal).ToList()
                 End If
 
+                ' 1c: a position delta moves with its vertex's map (not a uv, clamp or zap slider: those are not positions)
+                Dim mapas = mapasDonante(di)
+                Dim posicional = Not (slider.IsUV OrElse slider.IsClamp OrElse slider.IsZap)
                 Dim diffs = donorDatas.
                     SelectMany(Function(d) d.RelatedOSDBlocks).
                     SelectMany(Function(b) b.SnapshotDiffs()).
-                    Select(Function(d) New OSD_DataDiff_Class() With {
-                        .Index = d.Index + vertOffset, .X = d.X, .Y = d.Y, .Z = d.Z}).
+                    Select(Function(d)
+                               Dim q As New System.Numerics.Vector3(d.X, d.Y, d.Z)
+                               If posicional AndAlso d.Index >= 0 AndAlso d.Index < mapas.Length Then q = mapas(d.Index).Delta(q)
+                               Return New OSD_DataDiff_Class() With {.Index = d.Index + vertOffset, .X = q.X, .Y = q.Y, .Z = q.Z}
+                           End Function).
                     ToList()
                 If diffs.Count = 0 Then Continue For
 

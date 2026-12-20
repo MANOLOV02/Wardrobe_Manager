@@ -167,8 +167,8 @@ Public Class BuildingForm
     ''' estaba <b>y lo que el diccionario declara en esa clave es un SUELTO</b>.</item>
     ''' </list>
     ''' <para>⛔ POR QUÉ NO ALCANZA CON "el archivo no está". <c>RemoveDictionaryEntry</c> NO mira
-    ''' <see cref="FilesDictionary_class.File_Location.IsLosseFile"/>: saca al GANADOR de la clave y popea
-    ''' lo que hubiera debajo. Los candidatos que este barrido recorre —<c>&lt;base&gt;.nif</c>,
+    ''' <see cref="FilesDictionary_class.File_Location.IsLosseFile"/>: saca al GANADOR de la clave y repone
+    ''' lo que hubiera debajo; <c>RemoveLooseEntry</c> si lo mira. Los candidatos que este barrido recorre —<c>&lt;base&gt;.nif</c>,
     ''' <c>_0</c>, <c>_1</c>, <c>.tri</c>— son exactamente lo que un mod normal shipea DENTRO de su
     ''' <c>.ba2</c> y sin sueltos; así que con el motor de BodySlide y <c>DeleteUnbuilt</c> (el DEFAULT)
     ''' un "desregistrar siempre" desmontaba del diccionario los NIF EMPAQUETADOS de cada prenda, que
@@ -208,10 +208,7 @@ Public Class BuildingForm
             ' es una entrada de archive, el suelto que borramos —o que no estaba— nunca fue el ganador, y
             ' no hay nada nuestro que sacar. Gate: A6.5..A6.10 de Tools\WmEscrituraGate, que cubren las
             ' cuatro combinaciones de {archivo estaba / no estaba} × {ganador suelto / de archive}.
-            Dim loc As FilesDictionary_class.File_Location = Nothing
-            If Not FilesDictionary_class.Dictionary.TryGetValue(clave, loc) Then Return
-            If loc Is Nothing OrElse Not loc.IsLosseFile Then Return
-            FilesDictionary_class.RemoveDictionaryEntry(clave)
+            FilesDictionary_class.RemoveLooseEntry(clave)
         Catch
         End Try
     End Sub
@@ -737,7 +734,7 @@ Public Class BuildingForm
                             ' escritura COMO el borrado, asi que un proyecto marcado "prevent morph file"
                             ' conserva su .tri intacto. Sin esta condicion lo borrabamos.
                             IO.File.Delete(tri)
-                            FilesDictionary_class.RemoveDictionaryEntry(triRelative)
+                            FilesDictionary_class.RemoveLooseEntry(triRelative)
                         End If
                         ' SSE: copia o borra XML de física HDT-SMP junto al NIF de salida (una sola vez, no depende del size)
                         If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
@@ -764,7 +761,7 @@ Public Class BuildingForm
                                     .BA2File = "", .Index = -1, .FullPath = xmlRelative, .FileDate = Date.Now})
                             ElseIf IO.File.Exists(outXml) Then
                                 IO.File.Delete(outXml)
-                                FilesDictionary_class.RemoveDictionaryEntry(xmlRelative)
+                                FilesDictionary_class.RemoveLooseEntry(xmlRelative)
                             End If
                         End If
                     End If

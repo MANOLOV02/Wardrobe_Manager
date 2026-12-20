@@ -676,7 +676,7 @@ Public Module WM_PackUnpack
                 Dim relUnderData = Path.GetRelativePath(dataDir, src).Correct_Path_Separator
                 If Not relUnderData.Contains("ManoloCloned\", StringComparison.OrdinalIgnoreCase) Then Continue For
                 File.Delete(src)
-                FilesDictionary_class.RemoveDictionaryEntry(relUnderData)
+                FilesDictionary_class.RemoveLooseEntry(relUnderData)
                 PruneEmptyAncestors(src, dataDir)
             Catch
                 ' Leave it; archive already has the content.

@@ -29,6 +29,15 @@ Public Module WM_RenderExtensions
         ''' modelo quedaron huerfanos y hay que recargar la geometria. Ver el porque en
         ''' <c>Update_Render</c>.</summary>
         Public Last_Shapes As List(Of Shape_class) = Nothing
+        ''' <summary>The projects this view draws or has its scene asked for (its meshes read their NIFs). Written on the UI thread, replaced whole;
+        ''' read from any thread (<see cref="ShownInAPreview"/>).</summary>
+        Public Shown As SliderSet_Class() = Array.Empty(Of SliderSet_Class)()
+        ''' <summary>The project this view is loading to draw (Update_Render, from its request to its place in <see cref="Shown"/>): kept loaded like the ones it draws, but the view
+        ''' holds no mesh of it yet, so there is nothing to drop when it is emptied. Written on the UI thread; read from any thread.</summary>
+        Public Asked As SliderSet_Class
+        ''' <summary>The view dropped its meshes because their project was emptied (<see cref="ReleaseViewsOf"/>) and nobody asked for a
+        ''' scene since.</summary>
+        Public SceneReleased As Boolean
         ' SliderMorphResolver has no per-frame state — it rebuilds the same plan from each
         ' slider's persisted Current_Setting. Cache one instance per control and reuse it
         ' every frame instead of allocating on every Update_Render (incl. each animation tick).
@@ -91,14 +100,92 @@ Public Module WM_RenderExtensions
     ''' <summary>
     ''' Vacía el preview y deja el cartel <paramref name="statusText"/>. Además del clear del
     ''' render hay que soltar el estado de WM: <c>Last_rendered</c> apuntando al sliderSet viejo
-    ''' haría que al re-seleccionarlo se tomara el atajo de "mismo set", y <c>PinnedForPreview</c>
+    ''' haría que al re-seleccionarlo se tomara el atajo de "mismo set", y <c>Shown</c>
     ''' lo mantiene a salvo del LRU aunque ya no se muestre.
     ''' </summary>
     Private Sub ClearUnreadable(ctrl As PreviewControl, s As WM_RenderState, statusText As String)
         ctrl.Model.FloorOffset = 0
         ctrl.ClearRender(statusText)
         ForgetLastRequest(s)
-        OSP_Project_Class.PinnedForPreview = Nothing
+        Threading.Volatile.Write(s.Shown, ProjectsDrawn(ctrl))
+    End Sub
+
+    ' ---- THE PROJECTS ON SCREEN: one question ("which live views draw this project?") for the two who need it - the memory limit, which
+    ' never unloads a project on screen, and whoever empties a project, who makes its views drop their meshes first. A mesh reads its NIF
+    ' through its project (Shape_class.NifContent): emptied under it, every frame fails.
+
+    ''' <summary>The live views (a control leaves the table when it is collected, and counts no more once disposed). Any thread.</summary>
+    Private Function LiveViews() As List(Of KeyValuePair(Of PreviewControl, WM_RenderState))
+        Return DirectCast(_state, IEnumerable(Of KeyValuePair(Of PreviewControl, WM_RenderState))).Where(Function(v) Not v.Key.IsDisposed).ToList()
+    End Function
+
+    ''' <summary>A live view draws <paramref name="project"/> or is loading it to draw it (OSP_Project_Class.RememberLoadedShapeDataSlot keeps it loaded). Any thread.</summary>
+    Friend Function ShownInAPreview(project As SliderSet_Class) As Boolean
+#If DEBUG Then
+        ' WmMismaEscenaGate --project-views: one protected project for the whole app, the last one any view asked for (before 20-dec-2026)
+        If GateMutantOn("wm-one-project-kept") Then Return project Is _gateLastAsked
+#End If
+        Return LiveViews().Any(Function(v) Threading.Volatile.Read(v.Value.Shown).Contains(project) OrElse Threading.Volatile.Read(v.Value.Asked) Is project)
+    End Function
+#If DEBUG Then
+    Private _gateLastAsked As SliderSet_Class
+#End If
+
+    ''' <summary><paramref name="project"/>'s NIF is about to be emptied or replaced: every live view that draws it drops its meshes
+    ''' (<see cref="WM_RequestReload"/>) and asks for its scene again (<see cref="WM_SceneReleased"/>). THE one warning of every path that
+    ''' empties or rewrites a project (SliderSet_Class.UnloadShapeData, RestaurarDesde; OSP_Project_Class.RemoveProject, Merge_Proyecto and the load over a NIF a save
+    ''' left in place, Load_and_Check_Shapedata). Dropping a view's meshes makes
+    ''' its GL context current: the view whose context was current gets it back, because it may be another one in the middle of loading
+    ''' (the editor). UI thread only for a project on screen: the loaders of other threads empty projects no view draws.</summary>
+    Friend Sub ReleaseViewsOf(project As SliderSet_Class)
+        Dim views = LiveViews().Where(Function(v) Threading.Volatile.Read(v.Value.Shown).Contains(project)).ToList()
+        If views.Count = 0 Then Return
+        If views.Any(Function(v) v.Key.InvokeRequired) Then
+            Throw New InvalidOperationException($"Project '{project.Nombre}' is on screen: its data can only be unloaded on the UI thread.")
+        End If
+        Dim current = LiveViews().Select(Function(v) v.Key).FirstOrDefault(Function(c) c.Context IsNot Nothing AndAlso c.Context.IsCurrent)
+        For Each v In views
+            v.Key.WM_RequestReload()
+            v.Value.SceneReleased = True
+        Next
+        current?.EnsureContextCurrent()
+    End Sub
+
+    ''' <summary>The view dropped its meshes (<see cref="ReleaseViewsOf"/>) and waits for its host to ask for a scene (Update_Render).</summary>
+    <Extension()>
+    Public Function WM_SceneReleased(ctrl As PreviewControl) As Boolean
+        Return ctrl IsNot Nothing AndAlso GetState(ctrl).SceneReleased
+    End Function
+
+    ''' <summary>The projects the view's meshes belong to. UI thread.</summary>
+    Private Function ProjectsDrawn(ctrl As PreviewControl) As SliderSet_Class()
+        Return ctrl.Model.meshes.Select(Function(m) TryCast(m?.MeshData?.Shape, Shape_class)?.ParentSliderSet).Where(Function(p) p IsNot Nothing).Distinct().ToArray()
+    End Function
+
+    ''' <summary>The view loads <paramref name="project"/> to draw it: kept until Update_Render puts it in Shown, whatever the load releases meanwhile. Under the lock the memory limit
+    ''' chooses and unloads under: a loader of another thread either unloaded it whole before (and it is loaded again) or never will. The previous one asked, to be put back (a box of
+    ''' the load pumps messages, and another request can come in between).</summary>
+    Private Function KeepAsked(s As WM_RenderState, project As SliderSet_Class) As SliderSet_Class
+        Dim previous = s.Asked
+        SyncLock OSP_Project_Class.LoadedShapeDataSlotsSync
+            Threading.Volatile.Write(s.Asked, project)
+        End SyncLock
+#If DEBUG Then
+        If project IsNot Nothing Then _gateLastAsked = project
+#End If
+        Return previous
+    End Function
+
+    ''' <summary><paramref name="project"/> is drawn by the view from now on, besides what it draws already. Under the same lock.</summary>
+    Private Sub KeepShown(s As WM_RenderState, project As SliderSet_Class)
+        If Not s.Shown.Contains(project) Then
+            SyncLock OSP_Project_Class.LoadedShapeDataSlotsSync
+                Threading.Volatile.Write(s.Shown, s.Shown.Append(project).ToArray())
+            End SyncLock
+        End If
+#If DEBUG Then
+        _gateLastAsked = project
+#End If
     End Sub
 
     ''' <summary>THE forget of WM's last request (what <see cref="Update_Render"/> compares a call against to tell "the same scene"):
@@ -117,18 +204,25 @@ Public Module WM_RenderExtensions
     <Extension()>
     Public Sub WM_RequestReload(ctrl As PreviewControl, Optional cleanTextures As Boolean = False)
         If ctrl Is Nothing Then Return
+        Dim s = GetState(ctrl)
         If ctrl.Model IsNot Nothing Then
             ctrl.Model.Clean(False)
             If cleanTextures Then ctrl.Model.CleanTextures()
         End If
-        ForgetLastRequest(GetState(ctrl))
+        Threading.Volatile.Write(s.Shown, Array.Empty(Of SliderSet_Class)())
+        ForgetLastRequest(s)
     End Sub
 
 #If DEBUG Then
     ''' <summary>DEBUG ONLY (gates): the WM render mutant on, Nothing = the law. "wm-sameset-cleaned": the round-5 law, the same scene
     ''' also needs the model not cleaned; "wm-refresh-marks-morphs": the round-5 law, a call that changed nothing marks Morphs outside
     ''' playback; "cfn-supported-shape" (ola 7e tester, WmMismaEscenaGate --create-from-nif): Create from NIF filters the shapes with
-    ''' SupportedShape alone again (p7e-01 undone).</summary>
+    ''' SupportedShape alone again (p7e-01 undone); "eds-sin-dibujo" (pre-S7 paso 14, EspacioDeShapeGate): EspacioDeShape.TraspasoDe copies the
+    ''' vertex as is instead of taking it through where the game draws it (the merge as before the drawn space); "eds-normal-sin-inversa"
+    ''' (pre-S7 paso 14, rev14-02, EspacioDeShapeGate [traspaso]): EspacioDeShape.Traspaso.Normal takes the normal by the linear map itself
+    ''' instead of its inverse transpose;
+    ''' "pwc-app-product" (pre-S7 paso 14c, EspacioDeShapeGate [pwc-bind]): PhysicsWeightCollapseHelper composes the anchor's bind with the app's
+    ''' ComposeTransforms instead of the engine's operator*.</summary>
     Public GateMutant As String = Nothing
 #End If
 
@@ -155,6 +249,7 @@ Public Module WM_RenderExtensions
         If Not ctrl.Visible Then Exit Sub
 
         Dim s = GetState(ctrl)
+        s.SceneReleased = False
 
         ' Sin selección / proyecto ilegible: hay que DESCARGAR lo anterior, no sólo pintar el
         ' cartel. Con un Processing_Status suelto las mallas del sliderSet previo seguían cargadas
@@ -170,15 +265,23 @@ Public Module WM_RenderExtensions
             ClearUnreadable(ctrl, s, "Unreadable...")
             Exit Sub
         End If
-        If seleccionado.BypassDiskShapeDataLoad = False Then
-            If OSP_Project_Class.Load_and_Check_Shapedata(seleccionado, False) = False Then
-                ClearUnreadable(ctrl, s, "Unreadable...")
-                Exit Sub
+        ' Kept from here on: a loader of another thread may not unload it between its load check and its drawing. Asked, not Shown: a reload inside the check (its .osp or its NIF
+        ' changed on disk) releases this view when it draws the project, and what it draws with it, never what it is loading.
+        Dim askedBefore = KeepAsked(s, seleccionado)
+        Try
+            If seleccionado.BypassDiskShapeDataLoad = False Then
+                If OSP_Project_Class.Load_and_Check_Shapedata(seleccionado, False) = False Then
+                    ClearUnreadable(ctrl, s, "Unreadable...")
+                    Exit Sub
+                End If
             End If
-        End If
+            KeepShown(s, seleccionado)
+        Finally
+            KeepAsked(s, askedBefore)
+        End Try
+        s.SceneReleased = False
 
         If Not ctrl.PlayingAnimation Then Cursor.Current = Cursors.WaitCursor
-        OSP_Project_Class.PinnedForPreview = seleccionado
 
         ' Snapshot previous state for change detection
         Dim prevPreset = s.Last_Preset
@@ -319,6 +422,8 @@ Public Module WM_RenderExtensions
 
         ' Signal the control — pipeline executes synchronously for now
         ctrl.InvalidateRender()
+        ' What it draws now, and what it was asked for: a run that failed leaves the request standing (PreviewControl.RecordRenderFailure).
+        If Not sameSet Then Threading.Volatile.Write(s.Shown, ProjectsDrawn(ctrl).Append(seleccionado).Distinct().ToArray())
 
         _sw.Stop()
         ctrl.LastUpdateMs = _sw.Elapsed.TotalMilliseconds

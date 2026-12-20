@@ -281,7 +281,8 @@ Public Class HkxPoseImport_Form
                                                    animationSource.Bytes,
                                                    SkeletonInstance.Default,
                                                    animationSource.DisplayPath,
-                                                   If(_skeletonSource?.DisplayPath, ""))
+                                                   If(_skeletonSource?.DisplayPath, ""),
+                                                   GeneradorSincronizado.SinGenerador)
 
             _player = New HkxAnimationPlayer(_session)
 
@@ -401,56 +402,21 @@ Public Class HkxPoseImport_Form
         Return New HkxByteSource With {.Bytes = bytes, .DisplayPath = selectedKey}
     End Function
 
+    ''' <summary>The animation skeleton.hkx of the skeleton the pose import needs (Directorios.SkeletonPath: the chosen one, else the game's
+    ''' own), by THE ONE resolver of the library (SkeletonInstance.HkxHermanoDelEsqueleto; pre-S7 paso 14c: before, a copy of it lived
+    ''' here). Nothing: the importer requires an embedded skeleton or full animation tracks.</summary>
     Private Function ResolveConfiguredSkeletonHkxBytes() As HkxByteSource
         Dim skeletonNif = Wardrobe_Manager_Form.Directorios.SkeletonPath
         If String.IsNullOrWhiteSpace(skeletonNif) Then Return Nothing
-
         Logger.LogLazy(Function() $"[HKX-POSE-UI] Resolving configured skeleton HKX from skeletonNif='{skeletonNif}'.")
-        Dim candidates As New List(Of String)
-        candidates.Add(Path.ChangeExtension(skeletonNif, ".hkx"))
-        Dim skeletonDir = Path.GetDirectoryName(skeletonNif)
-        If String.IsNullOrWhiteSpace(skeletonDir) = False Then candidates.Add(Path.Combine(skeletonDir, "skeleton.hkx"))
-
-        Dim seen As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-        For Each candidate In candidates
-            If String.IsNullOrWhiteSpace(candidate) OrElse seen.Add(candidate) = False Then Continue For
-            Logger.LogLazy(Function() $"[HKX-POSE-UI] Checking skeleton HKX candidate='{candidate}'.")
-
-            If File.Exists(candidate) Then
-                Dim bytes = File.ReadAllBytes(candidate)
-                Logger.LogLazy(Function() $"[HKX-POSE-UI] Found loose skeleton HKX candidate='{candidate}' bytes={bytes.Length}.")
-                Return New HkxByteSource With {.Bytes = bytes, .DisplayPath = candidate}
-            End If
-
-            Dim rel = TryMakeDataRelativePath(candidate)
-            If rel = "" Then Continue For
-
-            Dim location As FilesDictionary_class.File_Location = Nothing
-            If FilesDictionary_class.Dictionary.TryGetValue(rel, location) Then
-                Dim bytes = location.GetBytes()
-                If bytes IsNot Nothing AndAlso bytes.Length > 0 Then
-                    Logger.LogLazy(Function() $"[HKX-POSE-UI] Found dictionary skeleton HKX rel='{rel}' source='{If(location.IsLosseFile, "loose", location.BA2File)}' bytes={bytes.Length}.")
-                    Return New HkxByteSource With {.Bytes = bytes, .DisplayPath = rel}
-                End If
-                Logger.LogLazy(Function() $"[HKX-POSE-UI] Dictionary skeleton HKX rel='{rel}' exists but returned no bytes.")
-            End If
-        Next
-
-        Logger.LogLazy(Function() "[HKX-POSE-UI] No configured skeleton HKX found; importer will require embedded skeleton or full animation tracks.")
-        Return Nothing
-    End Function
-
-    Private Function TryMakeDataRelativePath(path As String) As String
-        Dim dataRoot = Config_App.Current.FO4EDataPath
-        If String.IsNullOrWhiteSpace(path) OrElse String.IsNullOrWhiteSpace(dataRoot) Then Return ""
-        Try
-            Dim fullPath = IO.Path.GetFullPath(path)
-            Dim fullRoot = IO.Path.GetFullPath(dataRoot)
-            If fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) = False Then Return ""
-            Return IO.Path.GetRelativePath(fullRoot, fullPath).Correct_Path_Separator
-        Catch
-            Return ""
-        End Try
+        Dim r = SkeletonInstance.HkxHermanoDelEsqueleto(skeletonNif)
+        If r.Bytes Is Nothing OrElse r.Bytes.Length = 0 Then
+            Logger.LogLazy(Function() "[HKX-POSE-UI] No configured skeleton HKX found; importer will require embedded skeleton or full animation tracks.")
+            Return Nothing
+        End If
+        Dim ruta = r.Ruta
+        Logger.LogLazy(Function() $"[HKX-POSE-UI] Found skeleton HKX '{ruta}' bytes={r.Bytes.Length}.")
+        Return New HkxByteSource With {.Bytes = r.Bytes, .DisplayPath = r.Ruta}
     End Function
 
     Private NotInheritable Class HkxByteSource

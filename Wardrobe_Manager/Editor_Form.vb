@@ -1545,7 +1545,7 @@ Public Class Editor_Form
                         ' el `Close()` entra un WM_PAINT y el control dibuja contra shapedata ya liberada
                         ' (`RelatedNifShape`/`RelatedMaterial` en Nothing). El propio `EditorControl_Closing`
                         ' apaga `AllowMask`/`Enabled` ANTES de limpiar, y `RememberLoadedShapeDataSlot` se
-                        ' niega a evictar un sliderset `PinnedForPreview` justo porque sus VBOs dependen de
+                        ' niega a evictar un sliderset en pantalla justo porque sus VBOs dependen de
                         ' que la shapedata siga viva. Este camino la descargaba a mano, salteando esa red.
                         ' ⛔ `BeginTeardown()`, NO `Enabled = False` NI `AllowMask` (copiando lo que hace
                         ' `EditorControl_Closing` no alcanza): `OnPaint` (Render.vb) está gateado por
@@ -1751,7 +1751,6 @@ Public Class Editor_Form
     Private Function Revisa_Material() As Boolean
         ' Define material
         Dim prefix = MaterialsPrefix
-        Dim TestChanges As New FO4UnifiedMaterial_Class
         For Each shap In Selected_Slider.Shapes
             ' ⛔ Sin BSShaderProperty no hay material que revisar ni que escribir: mas abajo se
             ' desreferencia RelatedNifShader, y SetRelatedMaterial TIRA sobre una shape sin shader.
@@ -1762,6 +1761,11 @@ Public Class Editor_Form
                 Continue For
             End If
             If IsNothing(shap.RelatedMaterial) Then Continue For
+            ' ONE NEW material per shape: the material this shape's file (or its NIF block) gives, and nothing of the shape before it.
+            ' pre-S7 (7-dic): it was one instance for the whole loop, and a fill kept state of the previous shape's (Skyrim SE: a lighting
+            ' block's glossiness into an effect shape) - the false "Must save materials modification" that blocked the save
+            ' (WmMismaEscenaGate --ola7g --sse [c1 particles save]). The library's fill is clean on reuse too (LimpiarEstadoDelShader).
+            Dim TestChanges As New FO4UnifiedMaterial_Class
             Dim orig = FO4UnifiedMaterial_Class.CorrectMaterialPath(shap.RelatedMaterial.path).StripPrefix(prefix)
             Select Case Path.GetExtension(orig).ToLower
                 Case ".bgem"
@@ -1781,6 +1785,11 @@ Public Class Editor_Form
                             Throw New Exception
                     End Select
             End Select
+#If DEBUG Then
+            ' WmMismaEscenaGate --ola7g [c1 particles save blocks]: the live material compared with a copy of itself (a check that can never
+            ' ask to save) must die there - a real unsaved change of the material has to keep blocking the save.
+            If WM_RenderExtensions.GateMutantOn("wm-revisa-compares-live") Then TestChanges = shap.RelatedMaterial.material.Clone()
+#End If
             If shap.RelatedMaterial.material.AreEqualToMaterialFile(TestChanges) Then
                 'Simplemente cambie el material (el shader type no cuenta: vive en el NIF, no en el archivo)
             Else
@@ -1883,8 +1892,8 @@ Public Class Editor_Form
 
     ''' <summary>The configuration of EditPreviewControl, ONCE, right after InitializeComponent (the constructor), before Lee_Edit
     ''' fills the form (Lee_Edit renders nothing through it: the form is not shown yet, see the field). Docked into Panel1 (so the
-    ''' form's own disposal reaches it too), the edit intent, the app's settings it reads, the mask brush and the floor. The floor's
-    ''' geometry is built by its first draw, with the context current (FloorRenderer.Render: Rebuild while not Initialized): the
+    ''' form's own disposal reaches it too), the edit intent, the app's settings it reads and the mask brush. The floor reads the config
+    ''' itself (FloorRenderer's facades); its geometry is built by its first draw, with the context current (FloorRenderer.Render: Rebuild while not Initialized): the
     ''' constructor has no GL context.</summary>
     Private Sub ConfigurarPreview()
         EditPreviewControl.Dock = DockStyle.Fill
@@ -1898,10 +1907,7 @@ Public Class Editor_Form
 #End If
         EditPreviewControl.AllowMask = True
         NumericMaskRadius.Value = EditPreviewControl.BrushRadiusPx
-        EditPreviewControl.Model.Floor.Enabled = Config_App.Current.Settings_RenderGrid.Enabled
-        EditPreviewControl.Model.Floor.Color = Config_App.Current.RenderGridColor
-        EditPreviewControl.Model.Floor.Size = Config_App.Current.Settings_RenderGrid.Size
-        EditPreviewControl.Model.Floor.StepSize = Config_App.Current.Settings_RenderGrid.StepSize
+        ' (the floor is not copied: FloorRenderer reads it from the config every time; plan pre-S7+S7, PISO)
         AddHandler EditPreviewControl.FloorToggled, Sub(s, enabled)
                                                         CheckBoxRenderFloor.Checked = enabled
                                                     End Sub

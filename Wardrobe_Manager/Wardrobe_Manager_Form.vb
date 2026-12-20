@@ -99,12 +99,12 @@ Public Class Wardrobe_Manager_Form
                 Return IO.Path.Combine(WM_Config.BsPath, "SliderCategories")
             End Get
         End Property
+        ''' <summary>pre-S7 paso 14c (decisiones del usuario del 16-dic): the skeleton of the uses that cannot work without one (the pose
+        ''' import, the skeleton picker's start): the chosen one, else THE GAME'S OWN (SkeletonInstance.RutaDelEsqueletoParaUnUsoQueLoRequiere,
+        ''' the one seat; before, BodySlide's res\skeleton_fo4.nif in any game).</summary>
         Public Shared ReadOnly Property SkeletonPath As String
             Get
-                If Config_App.Current.SkeletonPath = "" Then
-                    Return IO.Path.Combine(WM_Config.BsPath, "res\skeleton_fo4.nif")
-                End If
-                Return Config_App.Current.SkeletonPath
+                Return SkeletonInstance.RutaDelEsqueletoParaUnUsoQueLoRequiere()
             End Get
         End Property
         Public Shared ReadOnly Property SliderSets_Processed As String
@@ -801,15 +801,16 @@ Public Class Wardrobe_Manager_Form
         If _Procesando Then Exit Sub
         If _LeeShapesPending Then Exit Sub
 
+        ' The view dropped its scene because its project was emptied (WM_SceneReleased): the same selection has to be drawn again.
         Dim key = BuildLeeShapesRequestKey()
-        If force = False AndAlso String.Equals(_LastLeeShapesRequestKey, key, StringComparison.Ordinal) Then Exit Sub
+        If force = False AndAlso Not preview_Control.WM_SceneReleased() AndAlso String.Equals(_LastLeeShapesRequestKey, key, StringComparison.Ordinal) Then Exit Sub
 
         _LeeShapesPending = True
         BeginInvoke(Sub()
                         Try
                             _LeeShapesPending = False
                             Dim currentKey = BuildLeeShapesRequestKey()
-                            If force = False AndAlso String.Equals(_LastLeeShapesRequestKey, currentKey, StringComparison.Ordinal) Then Exit Sub
+                            If force = False AndAlso Not preview_Control.WM_SceneReleased() AndAlso String.Equals(_LastLeeShapesRequestKey, currentKey, StringComparison.Ordinal) Then Exit Sub
                             _LastLeeShapesRequestKey = currentKey
                             Lee_Shapes()
                         Catch
@@ -818,6 +819,12 @@ Public Class Wardrobe_Manager_Form
                     End Sub)
     End Sub
 
+
+    ''' <summary>Back from a form that drew on its own preview: this one is painted again, or drawn again when its project was emptied
+    ''' meanwhile.</summary>
+    Private Sub RefrescarVista()
+        If preview_Control.WM_SceneReleased() Then RequestLeeShapes() Else preview_Control.RefreshRender()
+    End Sub
 
     Private Sub Lee_Shapes()
         Dim Seleccionado As SliderSet_Class = Nothing
@@ -832,7 +839,11 @@ Public Class Wardrobe_Manager_Form
         Dim Selected_Combo_Pose As Poses_class = Nothing
         If ComboBoxPresets.SelectedIndex <> -1 Then WM_SliderPresets.Presets.TryGetValue(ComboBoxPresets.Items(ComboBoxPresets.SelectedIndex), Selected_Combo_Preset)
         If ComboBoxPoses.SelectedIndex <> -1 Then WM_SliderPresets.Poses.TryGetValue(ComboBoxPoses.Items(ComboBoxPoses.SelectedIndex), Selected_Combo_Pose)
-        If IsNothing(Seleccionado) Then Exit Sub
+        If IsNothing(Seleccionado) Then
+            ' nothing selected and the project on screen is gone: the view says so instead of keeping its image
+            If preview_Control.WM_SceneReleased() Then preview_Control.Update_Render(Nothing, False, Selected_Combo_Preset, Selected_Combo_Pose, ComboBoxSize.SelectedIndex)
+            Exit Sub
+        End If
         If Seleccionado.Unreadable_Project Then
             preview_Control.Update_Render(Seleccionado, False, Selected_Combo_Preset, Selected_Combo_Pose, ComboBoxSize.SelectedIndex)
             Exit Sub
@@ -1836,8 +1847,7 @@ Public Class Wardrobe_Manager_Form
             Return outcome
         Finally
             If previewTouched AndAlso Not IsNothing(preview_Control) Then
-                preview_Control.WM_RequestReload(cleanTextures:=True)
-                OSP_Project_Class.PinnedForPreview = Nothing
+                preview_Control.WM_RequestReload(cleanTextures:=True)   ' the repair may have rewritten texture files this view holds
             End If
 
             If slider.ShapeDataLoaded Then
@@ -2017,11 +2027,6 @@ Public Class Wardrobe_Manager_Form
         _ExternalEditReloading = True
         Try
             _ExternalEditSlider.Reload(DeepAnalize_check.Checked, CreateSingleReloadContext())
-            If GetLatestExternalEditWriteTime(_ExternalEditSlider) > _ExternalEditLastOspWrite Then
-                If preview_Control.WM_Last_rendered() Is _ExternalEditSlider Then
-                    preview_Control.WM_RequestReload(cleanTextures:=True)
-                End If
-            End If
             ProcessCollectedLoadIssues({_ExternalEditSlider.ParentOSP}, Ovewrite_DataFiles.Checked)
             RequestLeeShapes(True)
             _ExternalEditReloading = Not (Not _ExternalEditSlider.Unreadable_NIF And Not _ExternalEditSlider.Unreadable_Project)
@@ -2042,22 +2047,12 @@ Public Class Wardrobe_Manager_Form
         _ExternalEditFromTarget = False
 
         ' ⛔ EL `Reload` CORRE SIEMPRE, HAYA GRABADO OS O NO — y siempre reconstruye `Shapes`/`Sliders`
-        ' con objetos NUEVOS (`Lee_SlidersAndShapes`). El `Model.Clean` de abajo, en cambio, es
-        ' CONDICIONAL a que la marca de escritura haya avanzado, así que cerrando OS sin grabar nada el
-        ' modelo se quedaba con los `Shape_class` viejos y el preview perdía los morphs para siempre.
-        ' Quien cierra ese hueco es `Update_Render` (ver el cuarto término de `sameSet` en
-        ' WM_RenderExtensions): compara la INSTANCIA de la lista de shapes y fuerza la recarga de
-        ' geometría. Acá el clean queda como lo que siempre fue: el atajo para el caso "OS grabó".
+        ' con objetos NUEVOS (`Lee_SlidersAndShapes`), de TODO el paquete. Las vistas que muestran alguno de
+        ' sus proyectos sueltan sus mallas ahí (UnloadShapeData → WM_RenderExtensions.ReleaseViewsOf), y el
+        ' `RequestLeeShapes(True)` de abajo vuelve a dibujar la selección.
         If doFinalReload AndAlso Not IsNothing(lockedSlider) Then
             Try
                 lockedSlider.Reload(DeepAnalize_check.Checked, CreateSingleReloadContext())
-                Dim escrituraNueva = GetLatestExternalEditWriteTime(lockedSlider)
-                Dim mismoObjeto = preview_Control.WM_Last_rendered() Is lockedSlider
-                If escrituraNueva > _ExternalEditLastOspWrite Then
-                    If mismoObjeto Then
-                        preview_Control.WM_RequestReload(cleanTextures:=True)
-                    End If
-                End If
             Catch ex As Exception
                 MsgBox("Final external edit reload failed: " & ex.Message, MsgBoxStyle.Exclamation, "Error")
             End Try
@@ -2246,11 +2241,7 @@ Public Class Wardrobe_Manager_Form
         Pone_checks()
         Dim initTask = InicializarAsync()
         preview_Control.ApplyResize(True)
-        preview_Control.Model.Floor.Enabled = Config_App.Current.Settings_RenderGrid.Enabled
-        preview_Control.Model.Floor.Color = Config_App.Current.RenderGridColor
-        preview_Control.Model.Floor.Size = Config_App.Current.Settings_RenderGrid.Size
-        preview_Control.Model.Floor.StepSize = Config_App.Current.Settings_RenderGrid.StepSize
-        preview_Control.Model.Floor.Rebuild()
+        ' The floor is not copied here: FloorRenderer reads it from the config every time (one owner; plan pre-S7+S7, PISO).
         AddHandler preview_Control.FloorToggled, Sub(s, enabled)
                                                      Config_App.Current.Settings_RenderGrid = New Config_App.RenderGridSettings With {
                                                          .Enabled = enabled,
@@ -2500,9 +2491,6 @@ Public Class Wardrobe_Manager_Form
             FlushBatchLoadContext(mergeTargetsBatch)
             selected_target.Reload(DeepAnalize_check.Checked, CreateSingleReloadContext())
             ProcessCollectedLoadIssues({selected_target.ParentOSP}, Ovewrite_DataFiles.Checked)
-            If preview_Control.WM_Last_rendered() Is selected_target Then
-                preview_Control.WM_Set_Last_rendered(Nothing)
-            End If
         End If
         OSP_Project_Class.Default_Memory_Pause = False
         Termina_Procesos()
@@ -2641,6 +2629,8 @@ Public Class Wardrobe_Manager_Form
         Catch ex As Exception
             Logger.LogLazy(Function() "[HKX-POSE-UI] Import exception: " & ex.ToString())
             MsgBox("Error importing HKX pose: " & ex.Message, vbOKOnly + vbCritical, "HKX Pose Import")
+        Finally
+            If preview_Control.WM_SceneReleased() Then RequestLeeShapes()   ' its form loads the project again, and may empty its pack
         End Try
     End Sub
 
@@ -2782,8 +2772,10 @@ Public Class Wardrobe_Manager_Form
                 ' en el lugar propaga). Sin esto, una prenda irrescribible cortaba el lote entero y
                 ' Termina_Procesos nunca corría: barras colgadas y el usuario sin saber qué quedó a medias.
                 Try
-                    sliderset_target.NIFContent.Load_Manolo(sliderset_target.SourceFileFullPath)
-                    sliderset_target.ReadhighHeel()
+                    ' the NIF of the disk in an object of its own: the project's may be on screen (and its caches name its blocks)
+                    Dim fuente As New Nifcontent_Class_Manolo()
+                    fuente.Load_Manolo(sliderset_target.SourceFileFullPath)
+                    sliderset_target.ReadhighHeel(fuente)
                     sliderset_target.SaveHighHeelBuild()
                 Catch ex As Exception
                     If erroresHH <> "" Then erroresHH += vbCrLf
@@ -3049,9 +3041,6 @@ Public Class Wardrobe_Manager_Form
         RecalculateNormalsCheck.Checked = Config_App.Current.Setting_RecalculateNormals
 #End If
         If resultado <> DialogResult.Abort Then
-            If preview_Control.WM_Last_rendered() Is selected Then
-                preview_Control.WM_RequestReload(cleanTextures:=True)
-            End If
             selected.Reload(DeepAnalize_check.Checked, CreateSingleReloadContext())
             ProcessCollectedLoadIssues({selected.ParentOSP}, Ovewrite_DataFiles.Checked)
             Relee_Presets()
@@ -3060,7 +3049,7 @@ Public Class Wardrobe_Manager_Form
             RequestLeeShapes(True)
         Else
             Termina_Procesos()
-            preview_Control.RefreshRender()
+            RefrescarVista()
         End If
     End Sub
     Private Sub ListViewTargets_DoubleClick(sender As Object, e As EventArgs) Handles ListViewTargets.DoubleClick
@@ -3097,13 +3086,7 @@ Public Class Wardrobe_Manager_Form
         'If Config_App.Current.theme <> Oldtheme Then ThemeManager.SetTheme(Config_App.Current.theme, Me)
         SingleBoneCheck.Checked = Config_App.Current.Setting_SingleBoneSkinning
         RecalculateNormalsCheck.Checked = Config_App.Current.Setting_RecalculateNormals
-        If Not IsNothing(preview_Control) AndAlso Not IsNothing(preview_Control.Model) AndAlso Not IsNothing(preview_Control.Model.Floor) Then
-            preview_Control.Model.Floor.Enabled = Config_App.Current.Settings_RenderGrid.Enabled
-            preview_Control.Model.Floor.Color = Config_App.Current.RenderGridColor
-            preview_Control.Model.Floor.Size = Config_App.Current.Settings_RenderGrid.Size
-            preview_Control.Model.Floor.StepSize = Config_App.Current.Settings_RenderGrid.StepSize
-            preview_Control.Model.Floor.Rebuild()
-        End If
+        ' (the floor follows the config by itself: FloorRenderer reads it every time; plan pre-S7+S7, PISO)
         Dim reproces_dic As Boolean = False
         If old_game <> Config_App.Current.Game Then
             reproces_dic = True
@@ -3229,7 +3212,7 @@ Public Class Wardrobe_Manager_Form
             If frm.ShowDialog() = DialogResult.Yes Then
                 RefreshButton.PerformClick()
             Else
-                preview_Control.RefreshRender()
+                RefrescarVista()
             End If
         End Using
     End Sub

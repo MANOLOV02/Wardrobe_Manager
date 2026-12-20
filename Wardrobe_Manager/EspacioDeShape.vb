@@ -1,608 +1,355 @@
 ﻿Imports System.Numerics
-Imports NiflySharp
 Imports NiflySharp.Blocks
-Imports NiflySharp.Structs
+Imports FO4_Base_Library
+Imports Matrix3d = OpenTK.Mathematics.Matrix3d
+Imports Matrix4d = OpenTK.Mathematics.Matrix4d
+Imports Vector3d = OpenTK.Mathematics.Vector3d
 
-''' <summary>Reconciliación del SISTEMA DE COORDENADAS de una shape: llevarla a global y dejar su
-''' transformada en identidad, que es la precondición para copiar vértices entre dos shapes.
+''' <summary>WHERE THE GAME DRAWS EACH VERTEX of a shape: the space in which Wardrobe Manager moves geometry between two shapes (merge) and
+''' compares them (conform). pre-S7 paso 14, decisions of the user of 16-dic (pre_s7\decisiones_usuario.md «16-dic (paso 14), referencia =
+''' juego»): the reference is the GAME, not BodySlide - what was transcribed of Outfit Studio (the median shape transform, nifly's 1e-4,
+''' NiSkinData's global transform, the custom bone hung from its NIF parent, «apply the shape transform to both and clear it») is gone.
 '''
-''' <para><b>Por qué existe.</b> Cada shape tiene su propio <c>shapeToGlobal</c>. El merge concatena los
-''' vértices del donante en el buffer del target TAL CUAL: si los dos espacios no coinciden, los vértices
-''' caen en otro lado. Desplazamiento típico medido: <b>120,847 u — la altura del cuerpo</b>, o sea que la
-''' prenda donante aparece a la altura de la cabeza o en el piso.</para>
+''' <para><b>The drawn position of a vertex.</b> The engine draws a skinned vertex with the PALETTE of each of its bones, which it copies
+''' as is to the shader (Fallout 4 0x14182E190, Skyrim SE 0x141015800): <c>Σ w · palette(bone)</c> applied to the vertex, with the weights the
+''' game reads (<c>SkinningHelper.PielQueDibujaElJuego</c>). Each bone's world is the one the biped gives it when it puts the piece on the
+''' actor (<c>SkinningHelper.PaletasDelJuego</c>: a skeleton bone by name; one the skeleton does not have, hung at [biped+8] with its local and
+''' its subtree, Fallout 4 0x14035F9B3..9C8, Skyrim SE 0x14021D810..81E; one the game does not hang - a Skyrim SE physics bone, a shape the
+''' biped leaves out - at its file position, as the view draws it). The rig is the chosen skeleton (<c>RigElegido</c>), its [biped+8] the node
+''' «Root» / «NPC Root [Root]» (<c>GameAttachLaw.NodoDelBipedDelRig</c>). A shape without skin is drawn where the view draws it
+''' (<c>SkinningHelper.MundoDibujado</c>: its chain with its NiTransformControllers at rest).</para>
 '''
-''' <para>⛔ <b>SYNC — commit <c>cb77cf5b</c> (15-ago-2026) de BodySlide/Outfit Studio</b>,
-''' <c>OutfitProject::PrepareCopyGeo</c> (<c>OutfitProject.cpp:5300-5311</c>):
-''' <code>
-''' // The vertices are collected in the source shape's coordinates and appended to
-''' // the target shape, so both shapes need to share a coordinate system. If they
-''' // don't, apply the transforms to the geometry of both shapes and clear them,
-''' // which leaves the meshes where they are in global coordinates.
-''' if (!workAnim.GetTransformShapeToGlobal(source).IsNearlyEqualTo(workAnim.GetTransformShapeToGlobal(target))) {
-'''     ApplyShapeTransformToGeometry(source);
-'''     ApplyShapeTransformToGeometry(target);
-''' }
-''' </code></para>
-'''
-''' <para><b>ALCANCE medido sobre los dos BodySlide del usuario</b> (predicado canónico
-''' <c>IsNearlyEqualTo</c>, no un umbral inventado):
-''' FO4 <b>517 de 1.905</b> sliderSets multi-shape con espacios distintos —220 con desplazamiento ≥10 u,
-''' 6 entre 1 y 10, 291 por debajo de 1 u—; SSE <b>32 de 1.195</b> —28 y 4, sin ruido—.
-''' Casos: <c>Accesories - Aprons.osp</c> / <c>Vtaw 9 Sexy Maid Apron</c> (120,847 u) y
-''' <c>CBBE CC Replacers.osp</c> / <c>Hands - Wraithguard</c> (120,354 u).</para>
-'''
-''' <para>⚠️ <b>El costo, medido y aceptado por el usuario:</b> los 291 sub-1 u también se reescriben,
-''' porque el predicado canónico los marca (la diferencia está en la rotación, cuya tolerancia no escala
-''' con los 120 u de la traslación). De 3.069.500 vértices del donante, <b>1.925.349 cambian en el dato
-''' GUARDADO</b> (267 de los 291 sets tienen al menos uno) y <b>1.581 shapes half-float se re-cuantizan</b>,
-''' la peor en <b>0,062478 u</b> (SSE: 34 shapes, peor 0,034605).</para></summary>
+''' <para><b>Moving geometry.</b> A vertex goes from one shape to another through the drawn space: from where the game draws it in the
+''' first shape to the coordinates the second needs for the game to draw it at the same place, bone by bone (<c>Traspaso</c>). A vertex
+''' drawn with the same palette bits in both is not touched. Shapes without a bone in common go the same way.</para></summary>
 Public NotInheritable Class EspacioDeShape
 
     Private Sub New()
     End Sub
 
-    ''' <summary>`NiTransform` (el struct del NIF) ⇄ `Transform_Class`. No hay conversion en la clase:
-    ''' sus constructores cubren NiNode / BSSkinBoneTrans / BoneData / Matrix4(d), no el struct pelado.</summary>
-    Private Shared Function DesdeNiTransform(t As NiTransform) As Transform_Class
-        Return New Transform_Class With {.Rotation = t.Rotation, .Translation = t.Translation, .Scale = t.Scale}
+    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
+    ' The drawn space of one shape
+    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+    ''' <summary>How the game draws one shape: the palette of each bone of its skin (index = the vertices' bone index) and the bones, or,
+    ''' without skin, the world of its chain; and the per-vertex skin the game reads.</summary>
+    Public NotInheritable Class EspacioDibujado
+        ''' <summary>The engine palette of each palette index (row vector, as SkinningHelper.PaletaDelMotor); Nothing without skin.</summary>
+        Public ReadOnly Paletas As Matrix4d()
+        ''' <summary>The bone of each palette index (the biped looks bones up by name, case-insensitive: the BSFixedString pool).</summary>
+        Public ReadOnly Huesos As IReadOnlyList(Of NiNode)
+        ''' <summary>Without skin: where the view draws the shape (SkinningHelper.MundoDibujado: its chain with its NiTransformControllers at rest).</summary>
+        Public ReadOnly Mundo As Transform_Class
+        ''' <summary>The per-vertex skin the game reads (palette indices and weights).</summary>
+        Public ReadOnly Piel As ShapeSkinningData
+        ''' <summary>skin sin huesos (user decision rev-skin-02 of 17-dec-2026): a skin the engine cannot use (EngineSkinLaw.BonesVerdictOf not
+        ''' None) - drawn in no view; it enters as it is in the file, unplaced (SkinnedGeometry.SinColocar: the same rule as the extraction),
+        ''' without palettes, its world the identity (the file's space).</summary>
+        Public ReadOnly SinColocar As Boolean
+
+        Public Sub New(paletas As Matrix4d(), huesos As IReadOnlyList(Of NiNode), mundo As Transform_Class, piel As ShapeSkinningData,
+                       Optional sinColocar As Boolean = False)
+            Me.Paletas = paletas : Me.Huesos = huesos : Me.Mundo = mundo : Me.Piel = piel : Me.SinColocar = sinColocar
+        End Sub
+
+        Public ReadOnly Property ConPiel As Boolean
+            Get
+                Return Paletas IsNot Nothing
+            End Get
+        End Property
+
+        ''' <summary>The palette of index <paramref name="k"/> (an index out of the palette draws nothing: zero).</summary>
+        Public Function Paleta(k As Integer) As Matrix4d
+            Return If(k >= 0 AndAlso k < Paletas.Length, Paletas(k), New Matrix4d())
+        End Function
+
+        ''' <summary>The (palette index, weight) of each weighted slot of vertex <paramref name="i"/>.</summary>
+        Public Function Influencias(i As Integer) As List(Of (Indice As Integer, Peso As Double))
+            Dim r As New List(Of (Indice As Integer, Peso As Double))
+            Dim wpv = Piel.WeightsPerVertex
+            If Piel.BoneIndices Is Nothing OrElse Piel.BoneWeights Is Nothing OrElse wpv <= 0 Then Return r
+            Dim b = i * wpv
+            If b + wpv > Piel.BoneIndices.Length OrElse b + wpv > Piel.BoneWeights.Length Then Return r
+            For j = 0 To wpv - 1
+                Dim w = CDbl(CSng(Piel.BoneWeights(b + j)))
+                If w <> 0.0 Then r.Add((CInt(Piel.BoneIndices(b + j)), w))
+            Next
+            Return r
+        End Function
+    End Class
+
+    ''' <summary>The affine map of a drawn position: p = v · L + T (row vector, the palettes' convention).</summary>
+    Public Structure Afin
+        Public L As Matrix3d
+        Public T As Vector3d
+        Public Function Punto(v As Vector3) As Vector3d
+            Return New Vector3d(v.X, v.Y, v.Z) * L + T
+        End Function
+    End Structure
+
+    ''' <summary>Σ w · M of the given palettes: the linear rows and the translation row (the game does not divide by Σ w).</summary>
+    Public Shared Function Mezcla(infl As List(Of (Indice As Integer, Peso As Double)), paleta As Func(Of Integer, Matrix4d)) As Afin
+        Dim a(8) As Double
+        Dim t = Vector3d.Zero
+        For Each x In infl
+            Dim m = paleta(x.Indice)
+            Dim w = x.Peso
+            a(0) += m.M11 * w : a(1) += m.M12 * w : a(2) += m.M13 * w
+            a(3) += m.M21 * w : a(4) += m.M22 * w : a(5) += m.M23 * w
+            a(6) += m.M31 * w : a(7) += m.M32 * w : a(8) += m.M33 * w
+            t += New Vector3d(m.M41 * w, m.M42 * w, m.M43 * w)
+        Next
+        Dim l As New Matrix3d(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8))
+        Return New Afin With {.L = l, .T = t}
     End Function
 
-    Private Shared Function ANiTransform(t As Transform_Class) As NiTransform
-        Dim ex As Boolean
-        Return New NiTransform With {.Rotation = t.Rotation, .Translation = t.Translation, .Scale = t.EscalaComoEscalar(ex)}
+    Public Shared Function DeMatriz(m As Matrix4d) As Afin
+        Return New Afin With {.L = New Matrix3d(m.M11, m.M12, m.M13, m.M21, m.M22, m.M23, m.M31, m.M32, m.M33), .T = New Vector3d(m.M41, m.M42, m.M43)}
+    End Function
+
+    ''' <summary>The drawn map of vertex <paramref name="i"/> of <paramref name="e"/>: its palettes, or the chain's world without skin.</summary>
+    Public Shared Function AfinDelVertice(e As EspacioDibujado, i As Integer) As Afin
+        If Not e.ConPiel Then Return DeMatriz(e.Mundo.ToMatrix4d())
+        Return Mezcla(e.Influencias(i), AddressOf e.Paleta)
+    End Function
+
+    ''' <summary>The chosen rig (SkeletonInstance.Default, the one seat that decides the skeleton: LoadFromConfig) with its [biped+8] written
+    ''' (GameAttachLaw.NodoDelBipedDelRig: «Root» / «NPC Root [Root]», else the file's root); Nothing with no loadable skeleton (the empty
+    ''' configuration): every bone is then drawn at its file position.</summary>
+    Private Shared Function RigElegido() As SkeletonInstance
+        If Not SkeletonInstance.Default.HasSkeleton Then SkeletonInstance.Default.LoadFromConfig(False, False)
+        If Not SkeletonInstance.Default.HasSkeleton Then Return Nothing
+        SkeletonInstance.Default.NodoDelBiped = GameAttachLaw.NodoDelBipedDelRig(SkeletonInstance.Default)
+        Return SkeletonInstance.Default
+    End Function
+
+    ''' <summary>The drawn space of each given shape of one sliderSet (its NIF goes to the biped as one piece: the order of the mount
+    ''' matters for the bones the skeleton does not have).</summary>
+    Public Shared Function EspaciosDibujados(shapes As IEnumerable(Of Shape_class), sliderSet As SliderSet_Class) As Dictionary(Of Shape_class, EspacioDibujado)
+        Dim r As New Dictionary(Of Shape_class, EspacioDibujado)(ReferenceEqualityComparer.Instance)
+        Dim nif = sliderSet?.NIFContent
+        If nif Is Nothing Then Return r
+        Dim paletas = SkinningHelper.PaletasDelJuego(nif, RigElegido(), Config_App.Current?.FO4EDataPath)
+        For Each s In shapes
+            Dim ns = s?.RelatedNifShape
+            If ns Is Nothing Then Continue For
+            Dim p As (Huesos As IReadOnlyList(Of NiNode), Paletas As Matrix4d()) = Nothing
+            If EngineSkinLaw.BonesVerdictOf(s).Fault <> EngineSkinLaw.SkinBonesFault.None Then
+                ' rev-skin-02 (user decision of 17-dec-2026): a skin the engine cannot use enters as it is in the file - unplaced (the
+                ' extraction's SinColocar, the same rule), no palettes, the identity world: compared as a shape without skin
+                r(s) = New EspacioDibujado(Nothing, Array.Empty(Of NiNode)(), New Transform_Class(), ShapeSkinningData.Empty, sinColocar:=True)
+            ElseIf paletas.TryGetValue(ns, p) Then
+                r(s) = New EspacioDibujado(p.Paletas, p.Huesos, Nothing, SkinningHelper.PielQueDibujaElJuego(s.IR_Geometry))
+            Else
+                ' rev14-03 (a), decision of 17-dic: where the view draws it (SkinningHelper.MundoDibujado = ShapeGlobalTransform: the chain with
+                ' its NiTransformControllers at rest), the one seat
+                r(s) = New EspacioDibujado(Nothing, Array.Empty(Of NiNode)(), SkinningHelper.MundoDibujado(s), ShapeSkinningData.Empty)
+            End If
+        Next
+        Return r
     End Function
 
     ' ═══════════════════════════════════════════════════════════════════════════════════════════════
-    ' Predicado canónico de igualdad. NO ES UN UMBRAL DE LA APP.
+    ' «The same space», the game's criterion (EspacioDeShapeGate's verdict)
     ' ═══════════════════════════════════════════════════════════════════════════════════════════════
 
-    ''' <summary>SYNC: <c>nifly\include\Object3d.hpp:16</c> <c>constexpr float EPSILON = 0.0001f;</c></summary>
-    Private Const EPSILON As Single = 0.0001F
-
-    ''' <summary>SYNC: <c>Object3d.hpp:21-24</c>. La tolerancia ESCALA con la magnitud, con piso 1:
-    ''' <c>scale = max(|a|, |b|, 1)</c> y <c>|a-b| &lt;= EPSILON * scale</c>. Por eso una traslación de
-    ''' 120,84 u tolera ~0,0121 y una entrada de matriz de rotación sólo 0,0001 — y por eso los 291 sets
-    ''' "de ruido" fallan el predicado aunque su desplazamiento sea sub-1 u.</summary>
-    Private Shared Function CasiIguales(a As Single, b As Single) As Boolean
-        Dim escala As Single = Math.Max(Math.Max(Math.Abs(a), Math.Abs(b)), 1.0F)
-        Return Math.Abs(a - b) <= EPSILON * escala
-    End Function
-
-    Private Shared Function CasiIguales(a As Vector3, b As Vector3) As Boolean
-        Return CasiIguales(a.X, b.X) AndAlso CasiIguales(a.Y, b.Y) AndAlso CasiIguales(a.Z, b.Z)
-    End Function
-
-    Private Shared Function CasiIguales(a As Matrix33, b As Matrix33) As Boolean
-        Return CasiIguales(a.M11, b.M11) AndAlso CasiIguales(a.M12, b.M12) AndAlso CasiIguales(a.M13, b.M13) AndAlso
-               CasiIguales(a.M21, b.M21) AndAlso CasiIguales(a.M22, b.M22) AndAlso CasiIguales(a.M23, b.M23) AndAlso
-               CasiIguales(a.M31, b.M31) AndAlso CasiIguales(a.M32, b.M32) AndAlso CasiIguales(a.M33, b.M33)
-    End Function
-
-    ''' <summary>SYNC: <c>MatTransform::IsNearlyEqualTo</c> (<c>Object3d.hpp:1129-1132</c>): traslación,
-    ''' rotación y escala, cada componente por <see cref="CasiIguales"/>.</summary>
-    Public Shared Function MismoEspacio(a As Transform_Class, b As Transform_Class) As Boolean
+    ''' <summary>Whether two shapes are drawn alike for the vertices they would exchange: for every bone they share (by name, case-insensitive,
+    ''' as the biped looks bones up) the palettes are the same bits; with no bone in common nothing a vertex carries changes place (True). Two
+    ''' shapes without skin: their worlds are the same bits (rotation, translation, scale). One with skin and one without are drawn by
+    ''' different means (palettes / the chain's world): not the same space.</summary>
+    Public Shared Function MismoEspacio(a As EspacioDibujado, b As EspacioDibujado) As Boolean
         If a Is Nothing OrElse b Is Nothing Then Return a Is b
-        Dim exA As Boolean, exB As Boolean
-        Return CasiIguales(a.Translation, b.Translation) AndAlso
-               CasiIguales(a.Rotation, b.Rotation) AndAlso
-               CasiIguales(a.EscalaComoEscalar(exA), b.EscalaComoEscalar(exB))
-    End Function
-
-    Private Shared Function EsIdentidad(t As Transform_Class) As Boolean
-        Return MismoEspacio(t, New Transform_Class())
-    End Function
-
-    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
-    ' shapeToGlobal
-    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
-
-    ''' <summary>SYNC: <c>AnimInfo::GetTransformShapeToGlobal</c> (<c>Anim.cpp:781-793</c>).
-    ''' <list type="bullet">
-    ''' <item>Skinned → <c>inverse(xformGlobalToSkin)</c>, SIN recorrer el parent chain.</item>
-    ''' <item>Unskinned → la cadena de nodos acumulada, que es lo que ya hace
-    ''' <c>Transform_Class.GetGlobalTransform</c>.</item></list></summary>
-    Public Shared Function ShapeToGlobal(shape As Shape_class) As Transform_Class
-        If shape Is Nothing Then Return New Transform_Class()
-        Dim nifShape = shape.RelatedNifShape
-        If nifShape Is Nothing Then Return New Transform_Class()
-        Dim nif = shape.ParentSliderSet?.NIFContent
-        If nif Is Nothing Then Return New Transform_Class()
-
-        If Not nifShape.IsSkinned Then
-            Return Transform_Class.GetGlobalTransform(nifShape, nif)
-        End If
-        Return GlobalToSkin(shape).Inverse()
-    End Function
-
-    ''' <summary>SYNC: <c>AnimSkin::LoadFromNif</c> (<c>Anim.cpp:128-161</c>). DOS fuentes, en este orden:
-    ''' <list type="number">
-    ''' <item><b>gotGTS</b>: el NIF trae la transformada directamente
-    ''' (<c>NiSkinData.SkinTransform</c> — es el caso de SSE).</item>
-    ''' <item>Si no la trae (FO4 con <c>BSSkin_Instance</c>, que no tiene ese campo): se DERIVA por hueso
-    ''' como <c>inverse(boneToGlobal ∘ skinToBone)</c> y se toma la <b>MEDIANA</b>
-    ''' (<c>CalcMedianMatTransform</c>) — no el promedio, y no el primero.</item></list>
-    '''
-    ''' <para>⭐ <b>Por qué el <c>boneToGlobal</c> sale del propio NIF y no de un esqueleto de referencia.</b>
-    ''' El canónico lo pide a <c>AnimSkeleton</c> (<c>res\skeleton_fo4.nif</c>). Lo medí sobre el corpus:
-    ''' <b>170.832 muestras, 0 distintas</b> entre la cadena de nodos del propio NIF y el esqueleto de
-    ''' referencia. Así que este arreglo NO necesita cargar un archivo externo, y eso no es una
-    ''' simplificación: es una equivalencia medida.</para>
-    '''
-    ''' <para>⚠️ La mediana importa: <b>1.709 de 10.446 shapes de FO4</b> tienen binds inconsistentes entre
-    ''' huesos (734 con más de 1 u de discrepancia). Tomar el primer hueso daría otra respuesta.</para></summary>
-    Private Shared Function GlobalToSkin(shape As Shape_class) As Transform_Class
-        Dim nif = shape.ParentSliderSet.NIFContent
-
-        ' (1) gotGTS — SSE: NiSkinData trae la transformada.
-        Dim niSkin = TryCast(shape.RelatedNifSkin, NiSkinInstance)
-        Dim niSkinData As NiSkinData = Nothing
-        If niSkin IsNot Nothing Then
-            niSkinData = TryCast(nif.Blocks(niSkin.Data.Index), NiSkinData)
-            If niSkinData IsNot Nothing Then Return DesdeNiTransform(niSkinData.SkinTransform)
-        End If
-
-        ' (2) Derivación por hueso + mediana — FO4 (BSSkin_Instance no tiene el campo).
-        Dim bsSkin = TryCast(shape.RelatedNifSkin, BSSkin_Instance)
-        Dim ids As List(Of Integer) = Nothing
-        If bsSkin IsNot Nothing AndAlso bsSkin.Bones IsNot Nothing Then
-            ids = bsSkin.Bones.Indices.Select(Function(x) CInt(x)).ToList()
-        ElseIf niSkin IsNot Nothing AndAlso niSkin.Bones IsNot Nothing Then
-            ids = niSkin.Bones.Indices.Select(Function(x) CInt(x)).ToList()
-        End If
-        If ids Is Nothing OrElse ids.Count = 0 Then Return New Transform_Class()
-
-        Dim bsBoneData As BSSkin_BoneData = Nothing
-        If bsSkin IsNot Nothing Then bsBoneData = TryCast(nif.Blocks(bsSkin.Data.Index), BSSkin_BoneData)
-
-        Dim cada As New List(Of Transform_Class)()
-        Dim newID As Integer = 0
-        For Each id In ids
-            Dim node = TryCast(nif.Blocks(id), NiNode)
-            If node Is Nothing Then Continue For
-            Dim boneToGlobal = Transform_Class.GetGlobalTransform(node, nif)
-            Dim skinToBone As Transform_Class = Nothing
-            If bsBoneData IsNot Nothing AndAlso newID < bsBoneData.BoneList.Count Then
-                skinToBone = New Transform_Class(bsBoneData.BoneList(newID))
-            ElseIf niSkinData IsNot Nothing AndAlso newID < niSkinData.BoneList.Count Then
-                skinToBone = New Transform_Class(niSkinData.BoneList(newID))
-            End If
-            If skinToBone IsNot Nothing Then
-                cada.Add(boneToGlobal.ComposeTransforms(skinToBone).Inverse())
-            End If
-            newID += 1
+        If Not a.ConPiel AndAlso Not b.ConPiel Then Return PalabrasDelMundo(a.Mundo).SequenceEqual(PalabrasDelMundo(b.Mundo))
+        If a.ConPiel <> b.ConPiel Then Return False
+        Dim porNombre As New Dictionary(Of String, List(Of Matrix4d))(StringComparer.OrdinalIgnoreCase)
+        For k = 0 To Math.Min(a.Huesos.Count, a.Paletas.Length) - 1
+            Dim n = a.Huesos(k)?.Name?.String
+            If n Is Nothing Then Continue For
+            Dim l As List(Of Matrix4d) = Nothing
+            If Not porNombre.TryGetValue(n, l) Then l = New List(Of Matrix4d) : porNombre(n) = l
+            l.Add(a.Paletas(k))
         Next
-        ' Anim.cpp:168-170: sólo se pisa si hubo al menos uno. Sin ninguno queda la identidad, que es lo
-        ' que devuelve GetTransformGlobalToShape cuando no hay entrada de skinning (Anim.cpp:795-800).
-        If cada.Count = 0 Then Return New Transform_Class()
-        Return MedianaDeTransformadas(cada)
-    End Function
-
-    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
-    ' Mediana de transformadas — port literal de nifly
-    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
-
-    ''' <summary>SYNC: <c>CalcMedianOfFloats</c> (<c>Object3d.cpp:6-19</c>). Con n par promedia los dos
-    ''' centrales; con n impar devuelve el central. NO es el promedio de todos.</summary>
-    Private Shared Function MedianaDeFloats(datos As List(Of Single)) As Single
-        Dim n = datos.Count
-        If n <= 0 Then Return 0.0F
-        Dim orden = datos.OrderBy(Function(x) x).ToList()
-        If (n And 1) = 1 Then Return orden(n \ 2)
-        Return (orden(n \ 2) + orden(n \ 2 - 1)) / 2.0F
-    End Function
-
-    ''' <summary>SYNC: <c>CalcMedianOfVector3</c> (<c>Object3d.cpp:138-159</c>). Mediana POR COMPONENTE:
-    ''' el resultado puede no ser ninguno de los vectores de entrada, y así lo hace el canónico.</summary>
-    Private Shared Function MedianaDeVector3(datos As List(Of Vector3)) As Vector3
-        If datos.Count = 0 Then Return New Vector3(0, 0, 0)
-        Return New Vector3(MedianaDeFloats(datos.Select(Function(v) v.X).ToList()),
-                           MedianaDeFloats(datos.Select(Function(v) v.Y).ToList()),
-                           MedianaDeFloats(datos.Select(Function(v) v.Z).ToList()))
-    End Function
-
-    ''' <summary>SYNC: <c>RotVecToMat</c> (<c>Object3d.cpp:21-44</c>). Vector eje-ángulo → matriz.
-    ''' El <c>onemcosang</c> por la vía del seno cuando <c>cosang &gt; .5</c> es del canónico: evita la
-    ''' cancelación catastrófica de <c>1 - cos</c> para ángulos chicos, que es justo el régimen de la
-    ''' mediana (todos los huesos casi coinciden).
-    '''
-    ''' <para>⛔⛔ ESTE PAR TAMBIÉN VA TRASPUESTO — SON 6 DE 6, NO 4 DE 6. <c>Mij</c> significa
-    ''' <c>nifly.rows[j-1][i-1]</c> en TODO este archivo (ver <see cref="Mult"/>), y estos dos son parte de
-    ''' esa ley, no una excepción: <c>M21</c> lleva el <c>+z·sin</c> que nifly pone en <c>rows[0][1]</c>, y
-    ''' el eje sale de <c>(M32-M23, M13-M31, M21-M12)</c>.</para>
-    '''
-    ''' <para>⛔⛔⛔ ACÁ ESTUVO ESCRITO LO CONTRARIO, Y ERA FALSO. El comentario anterior declaraba que los
-    ''' dos podían quedar en el etiquetado crudo porque la doble negación se cancelaba, y hasta PROHIBÍA
-    ''' arreglarlos. La cancelación NO es total: vale para las dos ramas genéricas de
-    ''' <see cref="RotMatrizAVec"/>, que salen de diferencias antisimétricas, pero <b>NO para la rama de
-    ''' 180° exactos</b>. Ahí el eje sale de la diagonal —invariante a la traspuesta— y el signo lo deciden
-    ''' comparaciones <c>&lt;</c> ESTRICTAS entre pares fuera de la diagonal; en una rotación de 180° exacta
-    ''' la matriz es simétrica, los dos lados son exactamente iguales, ninguna comparación dispara, y el
-    ''' resultado sale con <b>+</b> en vez de <b>−</b>. Una lista que mezcle un 180° exacto con rotaciones
-    ''' normales queda entonces con vectores de signo mezclado, y la mediana por componente los promedia
-    ''' como si fueran comparables.</para>
-    '''
-    ''' <para>MEDIDO el 2026-09-02 contra <c>CalcMedianRotation</c> portado aparte (bloques D y Dp del
-    ''' arnés del auditor): con sólo los otros cuatro arreglados el peor error de la mediana llegaba a
-    ''' <b>3,135e-1</b> —<c>Rz(180°)</c> exacta + dos rotaciones chicas—; con los seis traspuestos baja a
-    ''' <b>1,192e-7</b>. En las listas SIN 180° exactos las dos variantes dan idéntico (5,96e-8), así que
-    ''' esto no es una preferencia de estilo: es el único camino que también cubre la mezcla. El testigo
-    ''' vive en <c>Tools\WmEscrituraGate</c> (A12).</para></summary>
-    Private Shared Function RotVecAMatriz(v As Vector3) As Matrix33
-        Dim angle As Double = Math.Sqrt(CDbl(v.X) * v.X + CDbl(v.Y) * v.Y + CDbl(v.Z) * v.Z)
-        Dim cosang As Double = Math.Cos(angle)
-        Dim sinang As Double = Math.Sin(angle)
-        Dim onemcosang As Double
-        If cosang > 0.5 Then
-            onemcosang = sinang * sinang / (1 + cosang)
-        Else
-            onemcosang = 1 - cosang
-        End If
-        Dim n As Vector3 = If(angle <> 0.0, New Vector3(CSng(v.X / angle), CSng(v.Y / angle), CSng(v.Z / angle)),
-                                            New Vector3(1.0F, 0.0F, 0.0F))
-        Dim m As New Matrix33
-        m.M11 = CSng(n.X * n.X * onemcosang + cosang)
-        m.M22 = CSng(n.Y * n.Y * onemcosang + cosang)
-        m.M33 = CSng(n.Z * n.Z * onemcosang + cosang)
-        ' Traspuesto respecto de Object3d.cpp:33-38: el `+z·sin` que el canónico pone en rows[0][1] va acá
-        ' a M21, porque Mij == nifly.rows[j-1][i-1]. Idem los otros dos pares.
-        m.M21 = CSng(n.X * n.Y * onemcosang + n.Z * sinang)
-        m.M12 = CSng(n.X * n.Y * onemcosang - n.Z * sinang)
-        m.M32 = CSng(n.Y * n.Z * onemcosang + n.X * sinang)
-        m.M23 = CSng(n.Y * n.Z * onemcosang - n.X * sinang)
-        m.M13 = CSng(n.Z * n.X * onemcosang + n.Y * sinang)
-        m.M31 = CSng(n.Z * n.X * onemcosang - n.Y * sinang)
-        Return m
-    End Function
-
-    ''' <summary>SYNC: <c>RotMatToVec</c> (<c>Object3d.cpp:46-86</c>). Matriz → vector eje-ángulo, con las
-    ''' TRES ramas del canónico (ángulo chico por <c>asin</c>, medio por <c>acos</c>, y el caso degenerado
-    ''' de 180° que se resuelve por la diagonal con los clamps a 0 que evitan el NaN).
-    ''' <para>Traspuesto respecto del canónico, igual que <see cref="RotVecAMatriz"/> — ver ahí por qué la
-    ''' rama de 180° exactos hace que esto NO sea opcional.</para></summary>
-    Private Shared Function RotMatrizAVec(m As Matrix33) As Vector3
-        Dim cosang As Double = (CDbl(m.M11) + m.M22 + m.M33 - 1) * 0.5
-        If cosang > 0.5 Then
-            Dim v As New Vector3(m.M32 - m.M23, m.M13 - m.M31, m.M21 - m.M12)
-            Dim sin2ang As Double = v.Length()
-            If sin2ang = 0.0 Then Return New Vector3(0, 0, 0)
-            Return v * CSng(Math.Asin(sin2ang * 0.5) / sin2ang)
-        End If
-        If cosang > -1 Then
-            Dim v As New Vector3(m.M32 - m.M23, m.M13 - m.M31, m.M21 - m.M12)
-            v = Vector3.Normalize(v)
-            Return v * CSng(Math.Acos(cosang))
-        End If
-        Dim x As Double = (CDbl(m.M11) - cosang) * 0.5
-        Dim y As Double = (CDbl(m.M22) - cosang) * 0.5
-        Dim z As Double = (CDbl(m.M33) - cosang) * 0.5
-        If x < 0.0 Then x = 0.0
-        If y < 0.0 Then y = 0.0
-        If z < 0.0 Then z = 0.0
-        Dim w As New Vector3(CSng(Math.Sqrt(x)), CSng(Math.Sqrt(y)), CSng(Math.Sqrt(z)))
-        w = Vector3.Normalize(w)
-        ' ⛔ ÉSTA ES LA RAMA QUE ROMPÍA LA "CANCELACIÓN": el eje sale de la diagonal, que es invariante a la
-        ' traspuesta, y el signo lo deciden estas tres comparaciones ESTRICTAS. Con la matriz simétrica de
-        ' un 180° exacto los dos lados son iguales, ninguna dispara, y leer las etiquetas al revés ya no se
-        ' compensa. Por eso los índices tienen que ser los correctos también acá.
-        If m.M32 < m.M23 Then w.X = -w.X
-        If m.M13 < m.M31 Then w.Y = -w.Y
-        If m.M21 < m.M12 Then w.Z = -w.Z
-        Return w * CSng(Math.PI)
-    End Function
-
-    ''' <summary>Composición de rotaciones con la semántica de <c>Matrix3::operator*</c>
-    ''' (<c>Object3d.hpp:545-557</c>): el resultado es el nifly <c>a · b</c> — "aplicar <paramref name="b"/>
-    ''' primero, después <paramref name="a"/>".
-    '''
-    ''' <para>⛔⛔ EL ETIQUETADO DE <c>Matrix33</c> ESTÁ TRASPUESTO RESPECTO DE nifly, Y POR ESO ACÁ EL
-    ''' PRODUCTO VA AL REVÉS. Está medido en las dos fuentes: nifly guarda <c>Vector3 rows[3]</c> y su
-    ''' <c>Sync</c> es un <c>memcpy</c> crudo (<c>BasicTypes.hpp:295-298</c> + <c>Object3d.hpp:489</c>),
-    ''' así que los 9 floats del archivo caen POR FILAS; NiflySharp los lee
-    ''' <c>M11, M21, M31, M12, M22, M32, …</c> (<c>NiMain.Matrix33.g.cs:112-124</c>), o sea POR COLUMNAS.
-    ''' De ahí la identidad que gobierna todo este archivo:
-    ''' <b><c>NiflySharp.Mij == nifly.rows[j][i]</c></b> — el valor etiquetado ES la traspuesta.</para>
-    '''
-    ''' <para>Con <c>T(x) = xᵀ</c> la matriz nifly que representa un valor etiquetado <c>x</c>: para que
-    ''' <c>T(r) = T(a)·T(b)</c> hace falta <c>rᵀ = aᵀ·bᵀ = (b·a)ᵀ</c>, o sea <c>r = b · a</c>. Por eso el
-    ''' cuerpo multiplica <b>fila de <c>b</c> por columna de <c>a</c></b>. Antes hacía el producto
-    ''' etiquetado <c>a·b</c>, que representa <c>B·A</c>: la composición INVERTIDA.</para>
-    '''
-    ''' <para>⛔ EL COMENTARIO SYNC AHORA DICE LA SEMÁNTICA, NO SÓLO EL CÓDIGO, y ésa es la lección del
-    ''' defecto: el original citaba <c>Matrix3::operator*</c> y transcribía sus fórmulas al pie de la
-    ''' letra — pero comparaba NOMBRES de campo, no LAYOUT de memoria. Dos tipos con los mismos nombres y
-    ''' distinto orden de lectura no son el mismo objeto. Implementadores probados del árbol con esta
-    ''' misma convención: <c>FO4_Base_Library\NifRenderTransformation.vb:546-649</c> (compone <c>b·a</c> a
-    ''' propósito) y <c>FastSkin.vb:464-467</c> (aplica por columna). <c>ComposeTransforms</c> importa
-    ''' doble acá: es QUIEN FABRICA los <c>Transform_Class</c> que esta clase promedia, así que
-    ''' <c>Mult</c> tenía que hablar su mismo idioma y no lo hacía.</para>
-    '''
-    ''' <para>⛔ CORROBORADO CONTRA EL CENSO INDEPENDIENTE, no sólo derivado: <c>Tools\EspacioDeShapeCenso</c>
-    ''' resuelve el mismo etiquetado por el camino OPUESTO —traspone al leer (<c>Program.cs:153</c>) y
-    ''' entonces transcribe nifly literal— y el 2026-09-02 se compararon las dos sobre
-    ''' <c>51_RingSet_Full_Black_Silver2 :: RING RH3-B</c>: con este arreglo las 12 entradas del
-    ''' <c>shapeToGlobal</c> coinciden (peor diferencia <b>1,9e-5</b>); sin él fallaban <b>las 12</b>, con
-    ''' 4,66 u sólo en <c>T.Y</c>, y el vértice[0] caía a <b>60,68 u</b>. El testigo vive en
-    ''' <c>Tools\EspacioDeShapeGate</c>.</para></summary>
-    Private Shared Function Mult(a As Matrix33, b As Matrix33) As Matrix33
-        Dim r As New Matrix33
-        r.M11 = b.M11 * a.M11 + b.M12 * a.M21 + b.M13 * a.M31
-        r.M12 = b.M11 * a.M12 + b.M12 * a.M22 + b.M13 * a.M32
-        r.M13 = b.M11 * a.M13 + b.M12 * a.M23 + b.M13 * a.M33
-        r.M21 = b.M21 * a.M11 + b.M22 * a.M21 + b.M23 * a.M31
-        r.M22 = b.M21 * a.M12 + b.M22 * a.M22 + b.M23 * a.M32
-        r.M23 = b.M21 * a.M13 + b.M22 * a.M23 + b.M23 * a.M33
-        r.M31 = b.M31 * a.M11 + b.M32 * a.M21 + b.M33 * a.M31
-        r.M32 = b.M31 * a.M12 + b.M32 * a.M22 + b.M33 * a.M32
-        r.M33 = b.M31 * a.M13 + b.M32 * a.M23 + b.M33 * a.M33
-        Return r
-    End Function
-
-    ''' <summary>⛔ NO TOCAR "PARA QUE SEA CONSISTENTE CON <see cref="Mult"/>". Trasponer el valor
-    ''' etiquetado traspone también lo que representa, así que esto YA es <c>Matrix3::Transpose</c> —y para
-    ''' una rotación, su inversa— en las dos convenciones a la vez. Es el único helper de este bloque que
-    ''' la traspuesta del etiquetado deja indemne.</summary>
-    Private Shared Function Transpuesta(a As Matrix33) As Matrix33
-        Dim r As New Matrix33
-        r.M11 = a.M11 : r.M12 = a.M21 : r.M13 = a.M31
-        r.M21 = a.M12 : r.M22 = a.M22 : r.M23 = a.M32
-        r.M31 = a.M13 : r.M32 = a.M23 : r.M33 = a.M33
-        Return r
-    End Function
-
-    ''' <summary>SYNC: <c>CalcMedianRotation</c> (<c>Object3d.cpp:161-188</c>). La mediana de rotaciones NO
-    ''' es componente a componente sobre la matriz: se promedia primero en el espacio eje-ángulo para
-    ''' fijar un punto base en la variedad de rotaciones, se re-basan todas contra él, se toma la mediana
-    ''' de los vectores re-basados y se vuelve a componer. Hacerlo directo sobre las 9 entradas da una
-    ''' matriz que ni siquiera es una rotación.</summary>
-    Private Shared Function MedianaDeRotaciones(rots As List(Of Matrix33)) As Matrix33
-        Dim n = rots.Count
-        If n = 0 Then Return New Matrix33 With {.M11 = 1, .M22 = 1, .M33 = 1}
-        Dim sum1 As New Vector3(0, 0, 0)
-        For Each r In rots
-            sum1 += RotMatrizAVec(r)
-        Next
-        sum1 = New Vector3(sum1.X / n, sum1.Y / n, sum1.Z / n)
-        Dim base = RotVecAMatriz(sum1)
-        Dim baseinv = Transpuesta(base)
-        Dim vecs As New List(Of Vector3)(n)
-        For Each r In rots
-            vecs.Add(RotMatrizAVec(Mult(baseinv, r)))
-        Next
-        Return Mult(base, RotVecAMatriz(MedianaDeVector3(vecs)))
-    End Function
-
-    ''' <summary>SYNC: <c>CalcMedianMatTransform</c> (<c>Object3d.cpp:190-209</c>).</summary>
-    Private Shared Function MedianaDeTransformadas(ts As List(Of Transform_Class)) As Transform_Class
-        If ts.Count = 0 Then Return New Transform_Class()
-        Dim res As New Transform_Class()
-        res.Rotation = MedianaDeRotaciones(ts.Select(Function(t) t.Rotation).ToList())
-        res.Translation = MedianaDeVector3(ts.Select(Function(t) t.Translation).ToList())
-        Dim ex As Boolean
-        res.Scale = MedianaDeFloats(ts.Select(Function(t) t.EscalaComoEscalar(ex)).ToList())
-        Return res
-    End Function
-
-    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
-    ' Aplicar la transformada a la geometría
-    '
-    ' ⛔⛔ LOS TRES APLICADORES ROTAN POR COLUMNA, NO POR FILA, Y NO ES UNA PREFERENCIA: es la misma
-    ' identidad que gobierna Mult() más arriba. NiflySharp lee los 9 floats por columnas
-    ' (NiMain.Matrix33.g.cs:112-124) donde nifly los guarda por filas (Vector3 rows[3], memcpy crudo:
-    ' BasicTypes.hpp:295-298 + Object3d.hpp:489), así que Mij == nifly.rows[j][i] — el valor etiquetado
-    ' ES la traspuesta. nifly rota con el producto fila-por-vector sobre SUS filas
-    ' (Matrix3::operator*(Vector3), Object3d.hpp:559-563), y esa fila j de nifly es la COLUMNA j del
-    ' Matrix33 etiquetado. De ahí que rotar acá sea M11·x + M21·y + M31·z.
-    '
-    ' ⛔ EL COMENTARIO SYNC AHORA DICE LA SEMÁNTICA, NO SÓLO EL CÓDIGO. Los tres citaban su MatTransform
-    ' y copiaban sus fórmulas literalmente; el defecto fue comparar NOMBRES de campo en vez de LAYOUT de
-    ' memoria, y las tres quedaron aplicando la rotación INVERSA (la traspuesta de una rotación es su
-    ' inversa). Las rotaciones simétricas — identidad, 180° sobre un eje — dan igual en las dos
-    ' convenciones y por eso el defecto sobrevivió: sólo lo delata un caso NO simétrico.
-    '
-    ' Implementadores probados del árbol con esta misma convención, y contra los que se mide el gate:
-    ' FO4_Base_Library\NifRenderTransformation.vb:546-649 y FastSkin.vb:464-467.
-    '
-    ' ⚠️ DIVERGENCIA LATENTE DECLARADA — ESCALA POR ENTRADA vs POR COLUMNA. Acá abajo la escala se aplica
-    ' al VECTOR, entrada por entrada (`p = (v.X*s.X, v.Y*s.Y, v.Z*s.Z)`), que es lo que hace el canónico
-    ' (`MatTransform::ApplyTransform`, Object3d.hpp:1099-1101, con su `scale` ESCALAR). Pero el productor
-    ' de estas transformadas, `ComposeTransforms` (NifRenderTransformation.vb:558-567), hornea la escala en
-    ' la MATRIZ por COLUMNA: `aRotEff[i,j] = R[i,j]·scale[j]`. Con escala uniforme las dos formas dan lo
-    ' mismo exacto; con `ScaleVector <> (1,1,1)` NO, porque una escala el vector antes de rotar y la otra
-    ' escala los ejes del espacio de destino.
-    '
-    ' NO ES ALCANZABLE HOY, y está MEDIDO, no supuesto: `MedianaDeTransformadas` construye un
-    ' `Transform_Class()` nuevo y sólo le escribe `Scale` (escalar), así que el camino SKINNED nunca produce
-    ' `ScaleVector <> (1,1,1)`; y el camino UNSKINNED —que sí pasa por `ComposeTransforms` y podría
-    ' producirla— da 0 casos en los dos corpus. `Tools\EspacioDeShapeGate` lo CUENTA en cada corrida y lo
-    ' imprime; el día que ese número deje de ser 0, esta divergencia deja de ser latente y hay que decidir
-    ' cuál de las dos formas es la canónica ANTES de que mueva geometría.
-    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
-
-    Private Shared Function AplicarAPunto(t As Transform_Class, v As Vector3) As Vector3
-        ' SYNC: MatTransform::ApplyTransform (Object3d.hpp:1099-1101) — escalar, rotar, trasladar.
-        ' Semántica: lleva el punto v del espacio local de t al espacio del padre.
-        Dim s = t.EffectiveScale
-        Dim p As New Vector3(v.X * s.X, v.Y * s.Y, v.Z * s.Z)
-        Dim r = t.Rotation
-        Return New Vector3(r.M11 * p.X + r.M21 * p.Y + r.M31 * p.Z + t.Translation.X,
-                           r.M12 * p.X + r.M22 * p.Y + r.M32 * p.Z + t.Translation.Y,
-                           r.M13 * p.X + r.M23 * p.Y + r.M33 * p.Z + t.Translation.Z)
-    End Function
-
-    Private Shared Function AplicarADiferencia(t As Transform_Class, v As Vector3) As Vector3
-        ' SYNC: MatTransform::ApplyTransformToDiff (Object3d.hpp:1105-1107) — SIN traslación.
-        ' Semántica: v es un DELTA entre dos puntos (un morph), así que escala y rota pero no se mueve
-        ' con el origen.
-        Dim s = t.EffectiveScale
-        Dim p As New Vector3(v.X * s.X, v.Y * s.Y, v.Z * s.Z)
-        Dim r = t.Rotation
-        Return New Vector3(r.M11 * p.X + r.M21 * p.Y + r.M31 * p.Z,
-                           r.M12 * p.X + r.M22 * p.Y + r.M32 * p.Z,
-                           r.M13 * p.X + r.M23 * p.Y + r.M33 * p.Z)
-    End Function
-
-    Private Shared Function AplicarADireccion(t As Transform_Class, v As Vector3) As Vector3
-        ' SYNC: MatTransform::ApplyTransformToDir (Object3d.hpp:1111-1113) — SÓLO rotación.
-        ' Semántica: v es una DIRECCIÓN (normal, tangente); ni la escala ni la traslación la tocan.
-        Dim r = t.Rotation
-        Return New Vector3(r.M11 * v.X + r.M21 * v.Y + r.M31 * v.Z,
-                           r.M12 * v.X + r.M22 * v.Y + r.M32 * v.Z,
-                           r.M13 * v.X + r.M23 * v.Y + r.M33 * v.Z)
-    End Function
-
-    ''' <summary>SYNC: <c>OutfitProject::ApplyTransformToShapeGeometry</c>
-    ''' (<c>OutfitProject.cpp:2645-2686</c>). Los CUATRO pasos, y los cuatro importan:
-    ''' <list type="number">
-    ''' <item><b>vértices</b> ← <c>t.ApplyTransform(v)</c>;</item>
-    ''' <item><b>diffs de POSICIÓN del .osd</b> ← <c>t.ApplyTransformToDiff(d)</c>, <b>salteando los
-    ''' sliders uv, clamp y zap</b> (<c>:2661-2663</c>) — un uv no es un desplazamiento en el espacio y
-    ''' rotarlo lo destruye;</item>
-    ''' <item><b>normales</b> ← <c>t.ApplyTransformToDir(n)</c>, y <b>sólo si la rotación no es
-    ''' identidad</b> (<c>:2674-2675</c>): con traslación pura las normales no cambian, y re-escribirlas
-    ''' sería re-cuantizarlas sin motivo;</item>
-    ''' <item>lo hace el llamador: dejar la transformada de la shape en identidad.</item></list>
-    '''
-    ''' <para>⛔ Un arreglo que sólo moviera los VÉRTICES rompería los morphs: los deltas del <c>.osd</c>
-    ''' quedarían expresados en el espacio viejo y cada slider empujaría la geometría en la dirección
-    ''' equivocada. Por eso el paso 2 no es opcional.</para></summary>
-    Private Shared Sub AplicarTransformALaGeometria(shape As Shape_class, sliderSet As SliderSet_Class, t As Transform_Class)
-        Dim geom = shape.IR_Geometry
-        If geom Is Nothing Then Return
-
-        ' (1) vértices
-        Dim verts = geom.GetVertexPositions()
-        If verts IsNot Nothing AndAlso verts.Count > 0 Then
-            Dim nuevos As New List(Of Vector3)(verts.Count)
-            For Each v In verts
-                nuevos.Add(AplicarAPunto(t, v))
-            Next
-            geom.SetVertexPositions(nuevos)
-        End If
-
-        ' (2) diffs de posición del .osd, salteando uv / clamp / zap
-        For Each slider In sliderSet.Sliders
-            If slider Is Nothing Then Continue For
-            If slider.IsUV OrElse slider.IsClamp OrElse slider.IsZap Then Continue For
-            For Each dat In slider.Datas
-                If dat Is Nothing OrElse Not String.Equals(dat.Target, shape.Target, StringComparison.OrdinalIgnoreCase) Then Continue For
-                For Each bloque In dat.RelatedOSDBlocks
-                    If bloque Is Nothing OrElse bloque.DataDiff Is Nothing Then Continue For
-                    For k = 0 To bloque.DataDiff.Count - 1
-                        Dim d = bloque.DataDiff(k)
-                        Dim nd = AplicarADiferencia(t, New Vector3(d.X, d.Y, d.Z))
-                        d.X = nd.X : d.Y = nd.Y : d.Z = nd.Z
-                    Next
-                    bloque.RebuildCompactArrays()
-                Next
+        For k = 0 To Math.Min(b.Huesos.Count, b.Paletas.Length) - 1
+            Dim n = b.Huesos(k)?.Name?.String
+            Dim l As List(Of Matrix4d) = Nothing
+            If n Is Nothing OrElse Not porNombre.TryGetValue(n, l) Then Continue For
+            For Each m In l
+                If Not MismosBits(m, b.Paletas(k)) Then Return False
             Next
         Next
-
-        ' (3) normales — sólo si la rotación NO es identidad
-        Dim rotIdentidad As New Matrix33 With {.M11 = 1, .M22 = 1, .M33 = 1}
-        If CasiIguales(t.Rotation, rotIdentidad) Then Return
-        If Not geom.HasNormals Then Return
-        Dim norms = geom.GetNormals()
-        If norms Is Nothing OrElse norms.Count <> If(verts Is Nothing, 0, verts.Count) Then Return
-        Dim nuevasN As New List(Of Vector3)(norms.Count)
-        For Each nn In norms
-            nuevasN.Add(AplicarADireccion(t, nn))
-        Next
-        geom.SetNormals(nuevasN)
-    End Sub
-
-    ''' <summary>SYNC: <c>OutfitProject::ApplyShapeTransformToGeometry</c>
-    ''' (<c>OutfitProject.cpp:2688-2703</c>). Lleva la geometría a coordenadas globales y deja la
-    ''' transformada de la shape en IDENTIDAD, de modo que la malla no se mueve de donde está.
-    ''' Devuelve False —sin tocar nada— cuando la shape ya está en global.</summary>
-    Public Shared Function LlevarAGlobal(shape As Shape_class, sliderSet As SliderSet_Class) As Boolean
-        If shape Is Nothing OrElse sliderSet Is Nothing Then Return False
-        Dim nifShape = shape.RelatedNifShape
-        If nifShape Is Nothing Then Return False
-
-        Dim vieja = ShapeToGlobal(shape)
-        If EsIdentidad(vieja) Then Return False
-
-        ' newShapeToGlobal = identidad ⇒ la transformada a aplicar es inverse(identidad) ∘ vieja = vieja.
-        AplicarTransformALaGeometria(shape, sliderSet, vieja)
-        PonerShapeToGlobalEnIdentidad(shape)
-        shape.IR_Geometry?.UpdateBounds()
         Return True
     End Function
 
-    ''' <summary>SYNC: <c>AnimInfo::SetTransformShapeToGlobal</c> (<c>Anim.cpp:805-819</c>) con
-    ''' <c>newShapeToGlobal = identidad</c>, más <c>ChangeGlobalToSkinTransform</c>
-    ''' (<c>Anim.cpp:313-317</c>).
-    ''' <list type="bullet">
-    ''' <item><b>Skinned</b>: <c>globalToSkin</c> ← identidad Y el <c>skinToBone</c> de <b>CADA</b> hueso
-    ''' recalculado como <c>inverse(identidad ∘ boneToGlobal) = inverse(boneToGlobal)</c>
-    ''' (<c>RecalcXFormSkinToBone</c>, <c>Anim.cpp:302-305</c>). Saltear esto deja los binds describiendo
-    ''' el espacio viejo: la malla se ve bien parada y se deforma mal.</item>
-    ''' <item><b>Unskinned</b>: la transformada al padre pasa a
-    ''' <c>inverse(parentToGlobal)</c>.</item></list></summary>
-    Private Shared Sub PonerShapeToGlobalEnIdentidad(shape As Shape_class)
-        Dim nif = shape.ParentSliderSet.NIFContent
-        Dim nifShape = shape.RelatedNifShape
+    ''' <summary>The bits of a world: the rotation by rows (M11 M12 M13 M21 ...), the translation, the scale.</summary>
+    Public Shared Function PalabrasDelMundo(t As Transform_Class) As Integer()
+        Dim r = t.Rotation
+        Return {r.M11, r.M12, r.M13, r.M21, r.M22, r.M23, r.M31, r.M32, r.M33, t.Translation.X, t.Translation.Y, t.Translation.Z, t.Scale}.
+               Select(Function(x) BitConverter.SingleToInt32Bits(x)).ToArray()
+    End Function
 
-        If Not nifShape.IsSkinned Then
-            Dim padre = TryCast(nif.GetParentNode(nifShape), NiNode)
-            Dim parentToGlobal As Transform_Class = If(padre Is Nothing, New Transform_Class(),
-                                                       Transform_Class.GetGlobalTransform(padre, nif))
-            Dim nuevaLocal = parentToGlobal.Inverse()
-            nifShape.Translation = nuevaLocal.Translation
-            nifShape.Rotation = nuevaLocal.Rotation
-            nifShape.Scale = nuevaLocal.Scale
-            Return
-        End If
-
-        ' Skinned. globalToSkin ← identidad.
-        Dim niSkin = TryCast(shape.RelatedNifSkin, NiSkinInstance)
-        Dim niSkinData As NiSkinData = Nothing
-        If niSkin IsNot Nothing Then niSkinData = TryCast(nif.Blocks(niSkin.Data.Index), NiSkinData)
-        If niSkinData IsNot Nothing Then
-            niSkinData.SkinTransform = ANiTransform(New Transform_Class())
-        End If
-
-        ' skinToBone de CADA hueso ← inverse(boneToGlobal).
-        Dim bsSkin = TryCast(shape.RelatedNifSkin, BSSkin_Instance)
-        Dim bsBoneData As BSSkin_BoneData = Nothing
-        Dim ids As List(Of Integer) = Nothing
-        If bsSkin IsNot Nothing AndAlso bsSkin.Bones IsNot Nothing Then
-            ids = bsSkin.Bones.Indices.Select(Function(x) CInt(x)).ToList()
-            bsBoneData = TryCast(nif.Blocks(bsSkin.Data.Index), BSSkin_BoneData)
-        ElseIf niSkin IsNot Nothing AndAlso niSkin.Bones IsNot Nothing Then
-            ids = niSkin.Bones.Indices.Select(Function(x) CInt(x)).ToList()
-        End If
-        If ids Is Nothing Then Return
-
-        Dim newID As Integer = 0
-        For Each id In ids
-            Dim node = TryCast(nif.Blocks(id), NiNode)
-            If node Is Nothing Then Continue For
-            Dim nuevoSkinToBone = Transform_Class.GetGlobalTransform(node, nif).Inverse()
-            If bsBoneData IsNot Nothing AndAlso newID < bsBoneData.BoneList.Count Then
-                Dim bt = bsBoneData.BoneList(newID)
-                bt.Translation = nuevoSkinToBone.Translation
-                bt.Rotation = nuevoSkinToBone.Rotation
-                bt.Scale = nuevoSkinToBone.Scale
-                bsBoneData.BoneList(newID) = bt
-            ElseIf niSkinData IsNot Nothing AndAlso newID < niSkinData.BoneList.Count Then
-                Dim bd = niSkinData.BoneList(newID)
-                bd.SkinTransform = ANiTransform(nuevoSkinToBone)
-                niSkinData.BoneList(newID) = bd
-            End If
-            newID += 1
+    ''' <summary>The bits of a palette: the engine's 3 rows of 4 lanes (row r = column r of the app's matrix).</summary>
+    Public Shared Function PalabrasDePaleta(m As Matrix4d) As Integer()
+        Dim w(11) As Integer
+        For r = 0 To 2
+            For c = 0 To 3
+                w(r * 4 + c) = BitConverter.SingleToInt32Bits(CSng(m(c, r)))
+            Next
         Next
-    End Sub
+        Return w
+    End Function
 
-    ''' <summary>⭐ LA PUERTA. Reconcilia el espacio de <paramref name="a"/> y <paramref name="b"/> si
-    ''' difieren, exactamente como <c>PrepareCopyGeo</c>: o los dos van a global, o no se toca ninguno.
-    ''' Devuelve True si movió algo.</summary>
-    Public Shared Function ReconciliarSiDifieren(a As Shape_class, b As Shape_class, sliderSet As SliderSet_Class) As Boolean
-        If a Is Nothing OrElse b Is Nothing OrElse sliderSet Is Nothing Then Return False
-        If MismoEspacio(ShapeToGlobal(a), ShapeToGlobal(b)) Then Return False
-        Dim m1 = LlevarAGlobal(a, sliderSet)
-        Dim m2 = LlevarAGlobal(b, sliderSet)
-        Return m1 OrElse m2
+    Public Shared Function MismosBits(a As Matrix4d, b As Matrix4d) As Boolean
+        For r = 0 To 3
+            For c = 0 To 3
+                If BitConverter.DoubleToInt64Bits(a(r, c)) <> BitConverter.DoubleToInt64Bits(b(r, c)) Then Return False
+            Next
+        Next
+        Return True
+    End Function
+
+    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
+    ' Moving a vertex from one shape to another through the drawn space
+    ' ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+    ''' <summary>The map of one vertex from the coordinates of the shape it comes from to those of the shape it goes to, through where the game
+    ''' draws it: v -&gt; ((v · Lo + To) − Td) · Ld⁻¹, o = how it is drawn now, d = how it will be drawn (the same weights, the destination's
+    ''' palettes). Identidad when both draw it with the same bits (not touched); SinMapa when the destination's map is singular (no weight,
+    ''' or bones that collapse it): left as it is.</summary>
+    Public Structure Traspaso
+        Public Identidad As Boolean
+        Public SinMapa As Boolean
+        Public Origen As Afin
+        Public DestinoInv As Matrix3d
+        Public DestinoT As Vector3d
+        ''' <summary>The linear part of the whole map (directions and deltas): Lo · Ld⁻¹.</summary>
+        Public Lineal As Matrix3d
+
+        Public ReadOnly Property Mueve As Boolean
+            Get
+                Return Not Identidad AndAlso Not SinMapa
+            End Get
+        End Property
+
+        Public Function Punto(v As Vector3) As Vector3
+            If Not Mueve Then Return v
+            Dim q = (Origen.Punto(v) - DestinoT) * DestinoInv
+            Return New Vector3(CSng(q.X), CSng(q.Y), CSng(q.Z))
+        End Function
+
+        ''' <summary>A delta (a slider's): the linear map, without the translation.</summary>
+        Public Function Delta(d As Vector3) As Vector3
+            If Not Mueve Then Return d
+            Dim q = New Vector3d(d.X, d.Y, d.Z) * Lineal
+            Return New Vector3(CSng(q.X), CSng(q.Y), CSng(q.Z))
+        End Function
+
+        ''' <summary>A tangent or bitangent: the linear map, renormalized (the app's rule, see <see cref="Normal"/>).</summary>
+        Public Function Direccion(d As Vector3) As Vector3
+            If Not Mueve Then Return d
+            Return Normalizada(New Vector3d(d.X, d.Y, d.Z) * Lineal, d)
+        End Function
+
+        ''' <summary>A normal: by the inverse transpose of the linear map, renormalized. The APP's rule, not the game's (decision of the user
+        ''' of 17-dic, rev14-02: «lo de normales es propio de la app por los morphs»): the morphs move the vertices and the app keeps the
+        ''' normals and tangents itself, with the law its skinning uses (FastSkin: N' = cofactors / det = the inverse transpose, the tangents
+        ''' by the matrix, each renormalized).</summary>
+        Public Function Normal(n As Vector3) As Vector3
+            If Not Mueve Then Return n
+#If DEBUG Then
+            ' EspacioDeShapeGate [traspaso]'s directed mutant (rev14-02): the normal by the linear map itself, without the inverse transpose
+            If WM_RenderExtensions.GateMutantOn("eds-normal-sin-inversa") Then Return Normalizada(New Vector3d(n.X, n.Y, n.Z) * Lineal, n)
+#End If
+            Dim inv = Lineal.Inverted()
+            inv.Transpose()
+            Return Normalizada(New Vector3d(n.X, n.Y, n.Z) * inv, n)
+        End Function
+
+        Private Shared Function Normalizada(q As Vector3d, original As Vector3) As Vector3
+            Dim l = q.Length
+            If l = 0.0 OrElse Double.IsNaN(l) OrElse Double.IsInfinity(l) Then Return original
+            q /= l
+            Return New Vector3(CSng(q.X), CSng(q.Y), CSng(q.Z))
+        End Function
+    End Structure
+
+    Private Shared Function Singular(m As Matrix3d) As Boolean
+        Dim det = m.Determinant
+        Return det = 0.0 OrElse Double.IsNaN(det) OrElse Double.IsInfinity(det)
+    End Function
+
+    ''' <summary>The Traspaso of a vertex drawn with <paramref name="infl"/>, from <paramref name="origen"/>'s palettes to
+    ''' <paramref name="destino"/>'s (a palette index of the vertex -&gt; its palette; Nothing for a shape without skin, drawn by its chain's
+    ''' world <paramref name="mundoOrigen"/> / <paramref name="mundoDestino"/>).</summary>
+    Public Shared Function TraspasoDe(infl As List(Of (Indice As Integer, Peso As Double)),
+                                      origen As Func(Of Integer, Matrix4d), mundoOrigen As Transform_Class,
+                                      destino As Func(Of Integer, Matrix4d), mundoDestino As Transform_Class) As Traspaso
+        Dim t As New Traspaso()
+#If DEBUG Then
+        ' EspacioDeShapeGate's directed mutant (pre-S7 paso 14): the vertex copied as is, as before the drawn space (the coordinates of the
+        ' shape it comes from taken as the destination's)
+        If WM_RenderExtensions.GateMutantOn("eds-sin-dibujo") Then t.Identidad = True : Return t
+#End If
+        If origen IsNot Nothing AndAlso destino IsNot Nothing Then
+            t.Identidad = infl.All(Function(x) MismosBits(origen(x.Indice), destino(x.Indice)))
+        ElseIf origen Is Nothing AndAlso destino Is Nothing Then
+            t.Identidad = MismosBits(mundoOrigen.ToMatrix4d(), mundoDestino.ToMatrix4d())
+        End If
+        If t.Identidad Then Return t
+        Dim o = If(origen Is Nothing, DeMatriz(mundoOrigen.ToMatrix4d()), Mezcla(infl, origen))
+        Dim d = If(destino Is Nothing, DeMatriz(mundoDestino.ToMatrix4d()), Mezcla(infl, destino))
+        If Singular(d.L) Then t.SinMapa = True : Return t
+        t.Origen = o
+        t.DestinoInv = d.L.Inverted()
+        t.DestinoT = d.T
+        t.Lineal = o.L * t.DestinoInv
+        Return t
+    End Function
+
+    ''' <summary>Merge: the map of each donor vertex to the target's coordinates through where the game draws it, with the donor's vertices,
+    ''' normals, tangents and bitangents (<paramref name="arreglos"/>, its snapshot) moved in place. The merged shape draws a donor vertex with
+    ''' the target's palette on a bone both share and with the donor's own on the donor's other bones (<paramref name="paletaFusionada"/>: the
+    ''' donor's palette index -&gt; the palette the merged skin gives it). The caller moves the donor's position deltas with the same maps
+    ''' (Traspaso.Delta).</summary>
+    Public Shared Function TraspasarDonante(donante As EspacioDibujado, target As EspacioDibujado, paletaFusionada As Func(Of Integer, Matrix4d),
+                                            arreglos As ShapeArrays) As Traspaso()
+        Dim n = If(arreglos?.Positions?.Count, 0)
+        Dim origen As Func(Of Integer, Matrix4d) = If(donante.ConPiel, New Func(Of Integer, Matrix4d)(AddressOf donante.Paleta), Nothing)
+        Dim destino As Func(Of Integer, Matrix4d) = If(target.ConPiel AndAlso donante.ConPiel, paletaFusionada, Nothing)
+        Dim mapas(n - 1) As Traspaso
+        For i = 0 To n - 1
+            Dim m = TraspasoDe(donante.Influencias(i), origen, donante.Mundo, destino, target.Mundo)
+            mapas(i) = m
+            arreglos.Positions(i) = m.Punto(arreglos.Positions(i))
+            If arreglos.Normals IsNot Nothing AndAlso i < arreglos.Normals.Count Then arreglos.Normals(i) = m.Normal(arreglos.Normals(i))
+            If arreglos.Tangents IsNot Nothing AndAlso i < arreglos.Tangents.Count Then arreglos.Tangents(i) = m.Direccion(arreglos.Tangents(i))
+            If arreglos.Bitangents IsNot Nothing AndAlso i < arreglos.Bitangents.Count Then arreglos.Bitangents(i) = m.Direccion(arreglos.Bitangents(i))
+        Next
+        Return mapas
+    End Function
+
+    ''' <summary>Conform: the positions of a shape where the game draws them (each vertex by its own palettes, or the chain's world).</summary>
+    Public Shared Function PosicionesDibujadas(e As EspacioDibujado, posiciones As IList(Of Vector3)) As Vector3()
+        Dim r(posiciones.Count - 1) As Vector3
+        For i = 0 To posiciones.Count - 1
+            Dim p = AfinDelVertice(e, i).Punto(posiciones(i))
+            r(i) = New Vector3(CSng(p.X), CSng(p.Y), CSng(p.Z))
+        Next
+        Return r
+    End Function
+
+    ''' <summary>Conform: a delta of vertex <paramref name="i"/> of a shape, taken to the drawn space (its drawn linear map).</summary>
+    Public Shared Function DeltaHaciaElDibujo(e As EspacioDibujado, i As Integer, d As Vector3) As Vector3
+        Dim q = New Vector3d(d.X, d.Y, d.Z) * AfinDelVertice(e, i).L
+        Return New Vector3(CSng(q.X), CSng(q.Y), CSng(q.Z))
+    End Function
+
+    ''' <summary>Conform: a delta of vertex <paramref name="i"/> in the drawn space, taken to the shape's coordinates (the inverse of its drawn
+    ''' linear map); a vertex the shape draws with a singular map keeps the delta as it is.</summary>
+    Public Shared Function DeltaDesdeElDibujo(e As EspacioDibujado, i As Integer, d As Vector3) As Vector3
+        Dim a = AfinDelVertice(e, i)
+        If Singular(a.L) Then Return d
+        Dim q = New Vector3d(d.X, d.Y, d.Z) * a.L.Inverted()
+        Return New Vector3(CSng(q.X), CSng(q.Y), CSng(q.Z))
     End Function
 
 End Class
