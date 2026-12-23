@@ -3040,6 +3040,7 @@ Public Class Wardrobe_Manager_Form
 #Else
         RecalculateNormalsCheck.Checked = Config_App.Current.Setting_RecalculateNormals
 #End If
+        If Editor.MaterialesGuardados.Count > 0 AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-others-not-unloaded") Then OSP_Project_Class.DescargarLosQueUsan(Editor.MaterialesGuardados, selected)
         If resultado <> DialogResult.Abort Then
             selected.Reload(DeepAnalize_check.Checked, CreateSingleReloadContext())
             ProcessCollectedLoadIssues({selected.ParentOSP}, Ovewrite_DataFiles.Checked)

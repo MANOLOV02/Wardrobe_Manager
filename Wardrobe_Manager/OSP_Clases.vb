@@ -2229,6 +2229,20 @@ Public Class OSP_Project_Class
 
     End Sub
 
+    ''' <summary>E8 (23-dic): descarga los proyectos cargados, salvo <paramref name="menos"/>, con alguna shape cuyo material es uno de
+    ''' <paramref name="materiales"/> (claves del diccionario) recien escrito: tienen el material viejo en memoria y se releen al pedirlos. Una vista que
+    ''' muestra uno suelta su escena (UnloadShapeData).</summary>
+    Public Shared Sub DescargarLosQueUsan(materiales As ICollection(Of String), menos As SliderSet_Class)
+        Dim cargados As List(Of SliderSet_Class)
+        SyncLock LoadedShapeDataSlotsSync
+            cargados = LoadedShapeDataSlots.Where(Function(x) x IsNot menos).ToList()
+        End SyncLock
+        For Each p In cargados
+            Dim nif = p.NIFContent
+            If nif.GetShapes().Any(Function(s) materiales.Contains(MaterialsPrefix & nif.NifMaterialPath(s))) Then p.UnloadShapeData(False)
+        Next
+    End Sub
+
     Private YaEstan As New List(Of SliderSet_Class)
 
     Private Shared Function EnsureLoadContext(context As ProjectLoadContext,
