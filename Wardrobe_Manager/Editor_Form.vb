@@ -205,8 +205,8 @@ Public Class Editor_Form
         Dim nif = s?.ParentSliderSet?.NIFContent
         Dim limpio = MaterialLimpio
         Dim reapuntable As Boolean = s IsNot Nothing AndAlso nif IsNot Nothing AndAlso nif.AdmiteReapuntarPorRef(s.RelatedNifShape)
-        btnConvertToRenderable.Enabled = reapuntable AndAlso s.IR_IsHelperShape AndAlso limpio
-        btnMakeHelper.Enabled = reapuntable AndAlso Not s.IR_IsHelperShape AndAlso limpio
+        btnConvertToRenderable.Enabled = reapuntable AndAlso s.IR_IsHiddenInFile AndAlso limpio
+        btnMakeHelper.Enabled = reapuntable AndAlso Not s.IR_IsHiddenInFile AndAlso limpio
 
         Dim motivo As String
         If s Is Nothing OrElse nif Is Nothing Then
@@ -1196,6 +1196,24 @@ Public Class Editor_Form
         Lee_Materials()
         Update_Grayscale()
         MarcaBones()
+        MuestraDesplazamientoDelEsqueleto()
+    End Sub
+
+    ''' <summary>B2 (user decision 22-dec-2026, «show the datum, no notice»): «Skeleton offset: n u» for the selected shape - how far the chosen
+    ''' skeleton moves it from the bind pose its file declares (SkinningHelper.DesplazamientoDelEsqueletoDe, computed each time it is shown: on a
+    ''' selection and on each load, PreviewControl.GeometriaCargada - every edit that writes the shape's vertices, weights or bones reloads it, so
+    ''' nothing is left stale); empty for a shape with no skin of its file or not drawn yet. No threshold, no colour.</summary>
+    Private Sub MuestraDesplazamientoDelEsqueleto()
+        Dim texto = ""
+        If Selected_Shape IsNot Nothing AndAlso EditPreviewControl?.Model?.meshes IsNot Nothing Then
+            For Each m In EditPreviewControl.Model.meshes
+                If m?.MeshData Is Nothing OrElse m.MeshData.Shape IsNot Selected_Shape Then Continue For
+                Dim d = SkinningHelper.DesplazamientoDelEsqueletoDe(m.MeshData.Shape, m.MeshData.Meshgeometry, EditPreviewControl.Intent?.SkeletonResolver?.ResolveFor(m.MeshData.Shape))
+                If d.HasValue Then texto = $"Skeleton offset: {d.Value.ToString("G4", Globalization.CultureInfo.InvariantCulture)} u"
+                Exit For
+            Next
+        End If
+        LabelSkeletonOffset.Text = texto
     End Sub
     Private Sub Lee_Materials()
         Dim idx As Integer
@@ -1908,6 +1926,11 @@ Public Class Editor_Form
         EditPreviewControl.AllowMask = True
         NumericMaskRadius.Value = EditPreviewControl.BrushRadiusPx
         ' (the floor is not copied: FloorRenderer reads it from the config every time; plan pre-S7+S7, PISO)
+        ' raised on the thread that loads the geometry: the label is the form's
+        AddHandler EditPreviewControl.GeometriaCargada, Sub(s, e)
+                                                            If IsDisposed OrElse Not IsHandleCreated Then Return
+                                                            BeginInvoke(Sub() MuestraDesplazamientoDelEsqueleto())
+                                                        End Sub
         AddHandler EditPreviewControl.FloorToggled, Sub(s, enabled)
                                                         CheckBoxRenderFloor.Checked = enabled
                                                     End Sub

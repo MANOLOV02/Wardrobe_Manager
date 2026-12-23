@@ -36,6 +36,7 @@ Partial Class Editor_Form
         ButtonRenameShape = New Button()
         TableLayoutPanel1 = New TableLayoutPanel()
         Label18 = New Label()
+        LabelSkeletonOffset = New Label()
         RenderCheckVertexColors = New CheckBox()
         RenderCheckHide = New CheckBox()
         RenderCheckcolors = New CheckBox()
@@ -253,7 +254,7 @@ Partial Class Editor_Form
         GroupBox6.Controls.Add(Label11)
         GroupBox6.Location = New Point(10, 106)
         GroupBox6.Name = "GroupBox6"
-        GroupBox6.Size = New Size(719, 137)
+        GroupBox6.Size = New Size(719, 159)
         GroupBox6.TabIndex = 3
         GroupBox6.TabStop = False
         GroupBox6.Text = "Shape"
@@ -305,14 +306,16 @@ Partial Class Editor_Form
         TableLayoutPanel1.Controls.Add(Label16, 0, 2)
         TableLayoutPanel1.Controls.Add(TrackBar1, 3, 2)
         TableLayoutPanel1.Controls.Add(ColorComboBox1, 1, 2)
+        TableLayoutPanel1.Controls.Add(LabelSkeletonOffset, 0, 3)
+        TableLayoutPanel1.SetColumnSpan(LabelSkeletonOffset, 4)
         TableLayoutPanel1.Location = New Point(7, 48)
         TableLayoutPanel1.Name = "TableLayoutPanel1"
         TableLayoutPanel1.RowCount = 4
         TableLayoutPanel1.RowStyles.Add(New RowStyle(SizeType.Absolute, 26F))
         TableLayoutPanel1.RowStyles.Add(New RowStyle(SizeType.Absolute, 26F))
         TableLayoutPanel1.RowStyles.Add(New RowStyle(SizeType.Absolute, 26F))
-        TableLayoutPanel1.RowStyles.Add(New RowStyle())
-        TableLayoutPanel1.Size = New Size(698, 83)
+        TableLayoutPanel1.RowStyles.Add(New RowStyle(SizeType.Absolute, 26F))
+        TableLayoutPanel1.Size = New Size(698, 105)
         TableLayoutPanel1.TabIndex = 4
         ' 
         ' Label18
@@ -324,6 +327,15 @@ Partial Class Editor_Form
         Label18.TabIndex = 15
         Label18.Text = "Wireframe Alpha"
         Label18.TextAlign = ContentAlignment.MiddleRight
+        ' 
+        ' LabelSkeletonOffset
+        ' 
+        LabelSkeletonOffset.Dock = DockStyle.Fill
+        LabelSkeletonOffset.Name = "LabelSkeletonOffset"
+        LabelSkeletonOffset.TabIndex = 16
+        LabelSkeletonOffset.Text = ""
+        LabelSkeletonOffset.TextAlign = ContentAlignment.MiddleLeft
+        ToolTip1.SetToolTip(LabelSkeletonOffset, "How far the chosen skeleton moves this shape from the bind pose its file declares (largest vertex distance, in units).")
         ' 
         ' RenderCheckVertexColors
         ' 
@@ -898,7 +910,7 @@ Partial Class Editor_Form
         ' 
         GroupBox2.Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
         GroupBox2.Controls.Add(TableLayoutPanel2)
-        GroupBox2.Location = New Point(10, 859)
+        GroupBox2.Location = New Point(10, 881)
         GroupBox2.Name = "GroupBox2"
         GroupBox2.Size = New Size(719, 60)
         GroupBox2.TabIndex = 5
@@ -990,7 +1002,7 @@ Partial Class Editor_Form
         TabControl1.Controls.Add(TabPage4)
         TabControl1.Controls.Add(TabPage5)
         TabControl1.ImageList = IconsSmall
-        TabControl1.Location = New Point(10, 249)
+        TabControl1.Location = New Point(10, 271)
         TabControl1.Name = "TabControl1"
         TabControl1.SelectedIndex = 0
         TabControl1.Size = New Size(723, 604)
@@ -2420,7 +2432,7 @@ Partial Class Editor_Form
         GroupBox11.Controls.Add(RecalculateNormalsCheck)
         GroupBox11.Controls.Add(NumericMaskRadius)
         GroupBox11.Controls.Add(Label17)
-        GroupBox11.Location = New Point(741, 871)
+        GroupBox11.Location = New Point(741, 893)
         GroupBox11.Name = "GroupBox11"
         GroupBox11.Size = New Size(877, 45)
         GroupBox11.TabIndex = 48
@@ -2489,7 +2501,7 @@ Partial Class Editor_Form
         GroupBox13.Controls.Add(Label7)
         GroupBox13.Location = New Point(733, 51)
         GroupBox13.Name = "GroupBox13"
-        GroupBox13.Size = New Size(885, 802)
+        GroupBox13.Size = New Size(885, 824)
         GroupBox13.TabIndex = 50
         GroupBox13.TabStop = False
         GroupBox13.Text = "Render"
@@ -2526,7 +2538,7 @@ Partial Class Editor_Form
         ' 
         AutoScaleDimensions = New SizeF(7F, 15F)
         AutoScaleMode = AutoScaleMode.Font
-        ClientSize = New Size(1618, 918)
+        ClientSize = New Size(1618, 940)
         Controls.Add(GroupBox13)
         Controls.Add(GroupBox12)
         Controls.Add(GroupBox11)
@@ -2700,6 +2712,7 @@ Partial Class Editor_Form
     Friend WithEvents Label17 As Label
     Friend WithEvents ButtonShrinkMask As Button
     Friend WithEvents Label18 As Label
+    Friend WithEvents LabelSkeletonOffset As Label
     Friend WithEvents TrackBar1 As FO4_Base_Library.TinySliderTextBox
     Friend WithEvents ButonMatBackToOriginal As Button
     Friend WithEvents ColorComboBox1 As ColorComboBox

@@ -176,7 +176,9 @@ Public Class Create_from_Nif_Form
     Private _dirSkeletonKey As String = Nothing
     Private _loadedSkeletonKey As String = Nothing
 
-    Private Sub Read_selected(key As String)
+    ''' <summary>Reads <paramref name="key"/> into a new slider set and draws it; <paramref name="antesDeDibujar"/> (a gate's, LeerParaArnes; Nothing in the app) runs on
+    ''' that slider set after its NIF is read and before the view's first render.</summary>
+    Private Sub Read_selected(key As String, Optional antesDeDibujar As Action(Of SliderSet_Class) = Nothing, Optional bytes As Byte() = Nothing)
         Dim fil As String = key
         ' TRI lookup: first try the exact .nif → .tri replacement (cubre NIFs sin sufijo,
         ' y casos FO4 donde body_0.nif puede tener body_0.tri propio).  Si no existe y el
@@ -223,8 +225,8 @@ Public Class Create_from_Nif_Form
             End If
 
             Dim filLoc As FilesDictionary_class.File_Location = Nothing
-            If Not FilesDictionary_class.Dictionary.TryGetValue(fil, filLoc) Then Return
-            selected_slider.NIFContent.Load_Manolo(filLoc.GetBytes)
+            If bytes Is Nothing AndAlso Not FilesDictionary_class.Dictionary.TryGetValue(fil, filLoc) Then Return
+            selected_slider.NIFContent.Load_Manolo(If(bytes, filLoc.GetBytes))
 
             Dim OptResult As NifFileOptimizeResult = Nothing
             Dim ver = selected_slider.NIFContent.Header.Version
@@ -360,8 +362,26 @@ Public Class Create_from_Nif_Form
         DictionaryPicker_Control1.HostAllowsOk = (NoUsableShapesNotice() Is Nothing)
         EditPreviewControl.WM_Set_Last_rendered(Nothing)
         EditPreviewControl.Model.FloorOffset = -selected_slider.HighHeelHeight
+        antesDeDibujar?.Invoke(selected_slider)
         EditPreviewControl.Update_Render(selected_slider, True, Nothing, Nothing, WM_Config.SliderSize.Default)
     End Sub
+
+#If DEBUG Then
+    ''' <summary>DEBUG ONLY (WmMismaEscenaGate --mode open-files): the NIF file <paramref name="ruta"/> (outside the indexed Data: an export's output) read as the
+    ''' picker's selection reads a NIF, its bytes in place of the dictionary's.</summary>
+    Friend Sub LeerArchivoParaArnes(ruta As String)
+        Last_key = ruta
+        Read_selected(ruta, Nothing, IO.File.ReadAllBytes(ruta))
+    End Sub
+
+    ''' <summary>DEBUG ONLY (WmMismaEscenaGate --mode edits / --mode parallel-load, propuesta_rendimiento_nif §4): <paramref name="key"/> read as the picker's selection
+    ''' reads it (Read_selected), with <paramref name="antesDeDibujar"/> run on WM's slider set before the view's first render - a view made from zero with an edit
+    ''' already in its NIF.</summary>
+    Friend Sub LeerParaArnes(key As String, antesDeDibujar As Action(Of SliderSet_Class))
+        Last_key = key
+        Read_selected(key, antesDeDibujar)
+    End Sub
+#End If
     ''' <summary>Ola 7e (p7e-09): why no project can be made from the selected NIF, Nothing when it can - a readable NIF whose shapes
     ''' the loader takes none of (TakesShape). The cause is the library's (NifRenderableShape.UntakenShapeSummary: the frame notice's
     ''' reasons, each with its count), so the message names it.</summary>

@@ -373,7 +373,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         ' pre-S7 paso 10 (F1-3, rv-36 B1): EnsureBaseBoneNodeExistsInNif climbs the base skeleton by GetParentNodeSkeleton (the engine's parent,
         ' NifLinkLaw); ONE Link of the skeleton for the whole climb (rv-37: never one per step)
         Dim boneBlockIndex As Integer
-        Using NifLinkLaw.Ambito(SkeletonInstance.Default.Skeleton)
+        Using NifStaticState.Ambito(SkeletonInstance.Default.Skeleton)
             boneBlockIndex = EnsureBaseBoneNodeExistsInNif(shape.ParentSliderSet, boneName, report)
         End Using
         If boneBlockIndex < 0 Then Return -1

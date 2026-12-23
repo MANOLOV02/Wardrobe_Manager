@@ -5446,10 +5446,13 @@ Public Class Shape_class
     ''' entrar al plan, o el mod construido queda apuntando al material de la BA2 vanilla.</summary>
     Public ReadOnly Property IR_IsHelperShape As Boolean Implements IRenderableShape.IsHelperShape
         Get
-            If IsNothing(RelatedNifShape) Then Return False
-            If IsNothing(RelatedNifShader) Then Return True
-            Dim avo = TryCast(RelatedNifShape, NiAVObject)
-            Return avo IsNot Nothing AndAlso (avo.Flags_ui And 1UI) <> 0UI
+            Return NifSceneVisibility.HelperParaElMotor(Me)
+        End Get
+    End Property
+    ''' <summary>Ver <see cref="IRenderableShape.IsHiddenInFile"/>: lo que editan «Convert to renderable» y «Make helper».</summary>
+    Public ReadOnly Property IR_IsHiddenInFile As Boolean Implements IRenderableShape.IsHiddenInFile
+        Get
+            Return NifSceneVisibility.OcultaEnElArchivo(RelatedNifShape, RelatedNifShader)
         End Get
     End Property
     ' --- End IRenderableShape Implementation ---
