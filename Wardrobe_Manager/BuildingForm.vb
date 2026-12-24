@@ -495,7 +495,7 @@ Public Class BuildingForm
                             ' Para una shape que el preset SI mueve queda redundante con la clausura
                             ' posterior — y esta medido que la clausura sola ya cubre 22.658 de 22.708
                             ' vertices—, pero para la que NO se mueve es la unica oportunidad.
-                            Dim geom = SkinningHelper.ExtractSkinnedGeometry(shap, singleboneskinning:=localSingleBone, RecalculateNormals:=localRecalcNormals)
+                            Dim geom = SkinningHelper.ExtractSkinnedGeometry(shap, singleboneskinning:=localSingleBone, RecalculateNormals:=localRecalcNormals, aritmetica:=SkinArith.Ieee)
                             ' 3- aplico morph (y recalculo normales si esta elegido)
                             MorphingHelper.ApplyMorph_CPU(shap, geom, localRecalcNormals, AllowMask:=False, buildSize:=localSize)
                             ' 4- Borro zaps y revierto bakeo (includes InjectToTrishape per-shape)
