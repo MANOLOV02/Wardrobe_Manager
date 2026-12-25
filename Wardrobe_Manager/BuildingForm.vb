@@ -470,7 +470,7 @@ Public Class BuildingForm
                     Dim remappedBlocks As New HashSet(Of OSD_Block_Class)(ReferenceEqualityComparer.Instance)
                     Dim localKeepZapped = builder.KeepZappedShapes
                     Dim localSize = size
-                    Dim localSingleBone = Config_App.Current.Setting_SingleBoneSkinning
+                    Dim localSingleBone = Config_App.SingleBoneSkinningEfectivo()
                     Dim localRecalcNormals = Config_App.Current.Setting_RecalculateNormals
 
                     ' Phase 1: parallel compute (Extract + Morph + Bake/InjectToTrishape).

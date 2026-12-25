@@ -5140,6 +5140,13 @@ Public Class SliderSet_Class
         InvalidateAllLookupCaches()
     End Sub
 
+    ''' <summary>El slider del proyecto, zap o comun, que ya usa ese nombre; Nothing si esta libre. Sin distinguir mayusculas: con el nombre exacto la lectura los une
+    ''' (<see cref="FusionaSlidersHomonimos"/>) y el nuevo se pierde; si solo cambian las mayusculas, los datos de una misma pieza chocan y el proyecto no vuelve a
+    ''' abrir ("Duplicated Slider Data", Load_and_Check_Shapedata).</summary>
+    Public Function SliderConNombre(nombre As String) As Slider_class
+        Return Sliders.FirstOrDefault(Function(s) s.Nombre.Equals(nombre, StringComparison.OrdinalIgnoreCase))
+    End Function
+
     ''' <summary>Saca un slider del proyecto: sus datos, sus bloques OSD locales y todos los nodos &lt;Slider&gt; del .osp que la app lee como el
     ''' (<see cref="Slider_class.Repetidos"/>): si quedaba uno, el slider borrado volvia al reabrir.</summary>
     Friend Sub QuitarSlider(slid As Slider_class)
