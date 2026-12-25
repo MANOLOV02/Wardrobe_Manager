@@ -5115,18 +5115,30 @@ Public Class SliderSet_Class
 
 
     Public Sub RemoveShape(Shape As Shape_class)
+        If Not IsNothing(Shape.RelatedNifShape) Then QuitarDelNif(Shape.RelatedNifShape)
+        QuitarDelProyecto(Shape)
+    End Sub
+
+    ''' <summary>La mitad del NIF de <see cref="RemoveShape"/>: el bloque de la shape, con su clausura y su animacion, y su material. Recibe el
+    ''' bloque: buscarlo por el nombre no distingue mayusculas (Shape_class.RelatedNifShape), y con el suyo ya borrado daba el de otra pieza.</summary>
+    Friend Sub QuitarDelNif(enNif As NiflySharp.INiShape)
         ' La entrada de BaseMaterials se va ANTES que el bloque, con la MISMA clave que el lector
         ' (Shape_class.RelatedMaterial: RelatedNifShape.Name.String, case-sensitive). Si quedaba, una shape nueva con
         ' ese nombre (Clone/Split la vuelven a proponer) heredaba el material de la borrada.
-        If Not IsNothing(Shape.RelatedNifShape) Then NIFContent.BaseMaterials.Remove(Shape.RelatedNifShape.Name.String)
-        If Not IsNothing(Shape.RelatedNifShape) Then NIFContent.RemoveShape_Manolo(Shape.RelatedNifShape)
+        NIFContent.BaseMaterials.Remove(enNif.Name.String)
+        NIFContent.RemoveShape_Manolo(enNif)
+    End Sub
+
+    ''' <summary>La mitad del proyecto de <see cref="RemoveShape"/>: los datos de slider de la shape, sus bloques OSD locales, sus nodos del .osp
+    ''' y ella. No toca el NIF.</summary>
+    Friend Sub QuitarDelProyecto(Shape As Shape_class)
         For Each slid In Sliders
             For Each dat In slid.Datas.ToList
                 If dat.RelatedShape Is Shape Then
                     For Each block In dat.RelatedLocalOSDBlocks.ToList
                         OSDContent_Local.Blocks.Remove(block)
                     Next
-                    slid.Nodo.RemoveChild(dat.Nodo)
+                    dat.Nodo.ParentNode.RemoveChild(dat.Nodo)   ' no siempre es slid.Nodo: el de un <Slider> repetido (FusionaSlidersHomonimos) sigue en el suyo
                     slid.Datas.Remove(dat)
                 End If
             Next

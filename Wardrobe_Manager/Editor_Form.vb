@@ -33,6 +33,8 @@ Public Class Editor_Form
     Private _bloquesAnotados As Nifcontent_Class_Manolo.BloquesAnotados = Nothing
     ''' <summary>E3 (23-dic): los bloques que ya tuvieron color de un tipo de tinte: no se les pone el gris inicial (<see cref="PonerTinteInicial"/>).</summary>
     Private ReadOnly _conTinte As New HashSet(Of (Bloque As BSLightingShaderProperty, Tipo As NiflySharp.Enums.BSLightingShaderType))
+    ''' <summary>24-dic: los flags que cada bloque de Skyrim tenia al dejar cada tipo: volver a ese tipo le devuelve su marca (EscribirTipoEnBloque).</summary>
+    Private ReadOnly _flagsPorTipo As New Dictionary(Of (Bloque As BSLightingShaderProperty, Tipo As NiflySharp.Enums.BSLightingShaderType), ULong)
     Private _SuppressTrackbarEvent As Boolean = False
     ''' <summary>Material sin cambios pendientes. UNA sola sede: la leen <see cref="Iniciado_Edit"/> y el
     ''' enablement de los botones Convert / Make helper de la pestana Tools.
@@ -1312,7 +1314,12 @@ Public Class Editor_Form
                 Exit Sub
             End If
             Dim bslsp = TryCast(Selected_Shape.RelatedNifShader, BSLightingShaderProperty)
-            If bslsp IsNot Nothing Then Selected_Material.EscribirTipoEnBloque(Selected_Slider.NIFContent, bslsp)
+            If bslsp IsNot Nothing Then
+                _flagsPorTipo((bslsp, bslsp.ShaderType_SK_FO4)) = FO4UnifiedMaterial_Class.FlagsDelBloqueSse(bslsp)
+                Dim tenia As ULong = 0UL, loTuvo = _flagsPorTipo.TryGetValue((bslsp, Selected_Material.NifShaderType), tenia)
+                If WM_RenderExtensions.GateMutantOn("e3-mark-not-returned") Then loTuvo = False
+                Selected_Material.EscribirTipoEnBloque(Selected_Slider.NIFContent, bslsp, flagsConEseTipo:=If(loTuvo, tenia, New ULong?()))
+            End If
             If bslsp IsNot Nothing AndAlso Not Selected_Material.ArchivoFo4Aplicado() Then
                 ' rev-56: el color inicial va en TODO cambio de tipo, tambien con otra edicion sin guardar: esa edicion se puede deshacer a mano, y Save
                 ' lee entonces el color del bloque.

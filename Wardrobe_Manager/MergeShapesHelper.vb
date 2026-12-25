@@ -8,7 +8,7 @@ Imports Matrix4d = OpenTK.Mathematics.Matrix4d
 ''' Merges donorShapes into targetShape in-memory:
 '''   � NIF: vertex data concatenated (target first), triangles offset, bones union-remapped.
 '''   � OSD: donor deltas offset by cumulative vertex count and merged into target blocks.
-'''   � OSP: donor Shape_class objects removed via SliderSet.RemoveShape (handles XML, datas, OSD blocks).
+'''   � OSP: donor Shape_class objects removed via the two halves of SliderSet.RemoveShape (NIF block; XML, datas, OSD blocks).
 ''' Vertices at seams are NOT welded � duplicates are kept for safety and morph correctness.
 ''' Call InvalidateAllLookupCaches + Process_render_Changes(True) after this returns.
 ''' </summary>
@@ -29,6 +29,17 @@ Public Class MergeShapesHelper
         Dim types = shapes.Select(Function(s) GetShaderType(s)).Distinct().ToList()
         Return types.Count = 1 AndAlso types(0) IsNot Nothing
     End Function
+
+    ''' <summary>One shape has to hold everything: its vertices are counted in 16 bits in the file (nif.xml, "Num Vertices"), its triangles as
+    ''' <see cref="IShapeGeometry.MaxTriangleCount"/> says, and a vertex names its bone with one byte (nif.xml, BSVertexData and SkinPartition
+    ''' "Bone Indices"), so the merged palette holds up to 256. Called before anything changes, so the project stays as it was.</summary>
+    Private Shared Sub ThrowIfOverFormatLimits(target As IShapeGeometry, donors As IEnumerable(Of IShapeGeometry), bones As Integer)
+        Dim vertices = target.VertexCount + donors.Sum(Function(d) d.VertexCount)
+        Dim triangles = target.TriangleCount + donors.Sum(Function(d) d.TriangleCount)
+        If vertices > UShort.MaxValue Then Throw New InvalidOperationException($"The merged shape would have {vertices} vertices and the game's file format holds up to {UShort.MaxValue} per shape. Nothing was changed.")
+        If triangles > target.MaxTriangleCount Then Throw New InvalidOperationException($"The merged shape would have {triangles} triangles and the game's file format holds up to {target.MaxTriangleCount} per shape. Nothing was changed.")
+        If bones > Byte.MaxValue + 1 Then Throw New InvalidOperationException($"The merged shape would have {bones} bones and the game's file format holds up to {Byte.MaxValue + 1} per shape. Nothing was changed.")
+    End Sub
 
     Public Shared Sub Merge(targetShape As Shape_class, donorShapes As List(Of Shape_class), sliderSet As SliderSet_Class)
         ' Unified merge — works for the BSTriShape family AND NiTriShape family.  Per-vertex
@@ -149,6 +160,7 @@ Public Class MergeShapesHelper
                 Next
             Next
         End If
+        ThrowIfOverFormatLimits(targetGeom, donorShapes.Select(Function(d) d.IR_Geometry), If(niMergedBoneNifIndices, mergedBoneNifIndices).Count)
 
         ' ── 1c. WHERE THE GAME DRAWS (pre-S7 paso 14, decisions of the user of 16-dic: the reference is the game) ──
         ' Step 2 appends the donor's vertices to the target's buffer. Each one is first taken, bone by bone, from where the game draws it in
@@ -206,7 +218,7 @@ Public Class MergeShapesHelper
                     Dim value As Integer = Nothing
                     For b = 0 To cloned.Length - 1
                         Dim orig As Integer = CInt(cloned(b))
-                        If effectiveRemap.TryGetValue(orig, value) Then cloned(b) = CByte(value And &HFF)
+                        If effectiveRemap.TryGetValue(orig, value) Then cloned(b) = CByte(value)   ' ThrowIfOverFormatLimits: it fits
                     Next
                     Dim remappedSk = sk
                     remappedSk.BoneIndices = cloned
@@ -248,173 +260,166 @@ Public Class MergeShapesHelper
         Next
         Dim mergedProvenance As New TriangleRemap(mergedProv)
 
-        ' ── Apply all geometry via centralized helper (fully polymorphic) ─────
-        SkinningHelper.ApplyShapeGeometry(targetGeom, allTris, mergedArrays, mergedProvenance)
-
-        ' ── 4b. Merge-specific metadata append (BSSubIndex Segments + BSMeshLOD lossy).
-        ' The adapter's provenance handler preserves target Segments correctly (same-shape
-        ' entries → counted) but skips cross-shape entries (donors).  Append donor segments
-        ' here with proper StartIndex offset so dismember regions survive merge.  Only
-        ' applies when target is BSTriShape family (BSSubIndex/BSMeshLOD specifically);
-        ' for NiTri family targets MergeMetadataAfterApply no-ops internally.
-        MergeMetadataAfterApply(targetGeom, donorShapes)
-
-        ' ── 5. Update BSSkin_Instance bones and bone data ────────────────────
-        If targetSkin IsNot Nothing Then
-            targetSkin.Bones.Clear()
-            For Each idx In mergedBoneNifIndices
-                targetSkin.Bones.AddBlockRef(idx)
-            Next
-            Dim tbd = TryCast(sliderSet.NIFContent.Blocks(targetSkin.Data.Index), BSSkin_BoneData)
-            If tbd IsNot Nothing Then tbd.BoneList = mergedBoneTrans
-        End If
-
-        targetGeom.UpdateBounds()
-
-        ' ── 5b. Reconcile NiSkinInstance + NiSkinData STRUCTURE for SSE shapes ───
-        ' BSSkin_Instance (FO4) was handled above.  For NiSkinInstance (SSE/Oblivion):
-        ' the per-vertex NiSkinData.BoneList[].VertexWeights are NO LONGER authored here.
-        ' They were already written ONCE, completely and correctly for ALL merged vertices
-        ' (target + donors), by BSTriShapeGeometry.SetSkinning → RebuildNiSkinData during the
-        ' ApplyShapeGeometry call above (step "Apply all geometry via centralized helper"):
-        ' that call passes the FULL merged per-vertex skinning whose donor bone indices were
-        ' already remapped to the merged palette in step 2, and RebuildNiSkinData re-inits and
-        ' repopulates every bone's VertexWeights from it.  Re-appending donor weights here would
-        ' DOUBLE-WRITE them (each donor vertex listed twice, weights summing to 2.0).
-        '
-        ' What RebuildNiSkinData does NOT touch — and what step 5b therefore still reconciles —
-        ' is the bone PALETTE / BoneList structure: the NiSkinInstance.Bones block-ref array and
-        ' growing BoneList so its Count matches that palette (bones with zero weights included).
-        ' The merged palette (niMergedBoneNifIndices) was computed ONCE in step 1b — the same
-        ' palette the inline per-vertex remap in step 2 (and hence RebuildNiSkinData) used — so
-        ' both representations stay in sync.
-        If niSkinInst IsNot Nothing Then
-            ' Write merged bone list back to NiSkinInstance (palette block-refs; RebuildNiSkinData
-            ' does NOT write this).
-            niSkinInst.Bones.SetIndices(niMergedBoneNifIndices)
-            niSkinInst.NumBones = CUInt(niMergedBoneNifIndices.Count)
-
-            Dim niSkinData = sliderSet.NIFContent.GetBlock(niSkinInst.Data)
-            If niSkinData IsNot Nothing Then
-                ' Grow BoneList to the merged palette count so BoneList.Count matches the Bones
-                ' palette even for bones with no weights.  Donor-unique bone BINDS are copied
-                ' from the donor below (mergedBind, built in step 1b) — mirroring the FO4
-                ' mergedBoneTrans path: the per-bone SkinTransform is the skin-to-bone bind that
-                ' both WM's renderer (NifRenderableShape.vb → New Transform_Class(bon)) and the
-                ' in-game engine read, so a default identity here deformed donor-unique-weighted
-                ' vertices wrongly.  Under the merge's same-skin-space assumption (donor vertex
-                ' positions concatenated into the target buffer, shared bones reuse the target
-                ' bind) the donor's stored skin-to-bone equals OS's recomputed value, so COPYING
-                ' it is correct.
-                Do While niSkinData.BoneList.Count < niMergedBoneNifIndices.Count
-                    niSkinData.BoneList.Add(New BoneData())
-                Loop
-                niSkinData.NumBones = CUInt(niSkinData.BoneList.Count)
-
-                ' Init only still-Nothing VertexWeights lists (BoneData is a struct).  Lists
-                ' RebuildNiSkinData already populated are left intact; this only covers
-                ' palette-padding bones added above that carry no weights.
-                For b = 0 To niSkinData.BoneList.Count - 1
-                    Dim bd = niSkinData.BoneList(b)
-                    If bd.VertexWeights Is Nothing Then
-                        bd.VertexWeights = New List(Of BoneVertData)()
-                        niSkinData.BoneList(b) = bd
-                    End If
-                Next
-
-                ' Write the merged per-bone bind into BoneList: SkinTransform + BoundingSphere
-                ' only.  Idempotent for shared bones (mergedBind was seeded from the target's
-                ' own BoneList); replaces the identity bind with the donor's real bind for
-                ' donor-unique bones.  VertexWeights/NumVertices are left untouched — those are
-                ' authored by RebuildNiSkinData and recomputed just below.
-                Dim bindCount As Integer = Math.Min(niSkinData.BoneList.Count,
-                                                    If(niMergedBind IsNot Nothing, niMergedBind.Count, 0))
-                For b = 0 To bindCount - 1
-                    Dim bd = niSkinData.BoneList(b)
-                    bd.SkinTransform = niMergedBind(b).SkinTransform
-                    bd.BoundingSphere = niMergedBind(b).BoundingSphere
-                    niSkinData.BoneList(b) = bd
-                Next
-
-                ' Recompute per-bone NumVertices from the now-single-write VertexWeights counts
-                ' (idempotent with RebuildNiSkinData's own NumVertices write).
-                For b = 0 To niSkinData.BoneList.Count - 1
-                    Dim bd = niSkinData.BoneList(b)
-                    bd.NumVertices = CUShort(If(bd.VertexWeights IsNot Nothing, bd.VertexWeights.Count, 0))
-                    niSkinData.BoneList(b) = bd
-                Next
-            End If
-        End If
-
-        ' ── 5d. Restore body-part assignments for all triangles (target + donors) ───
-        ' targetBodyParts is Nothing for FO4 → SetTriangleBodyParts is skipped entirely.
-        If targetBodyParts IsNot Nothing Then
-            Dim mergedBP As New List(Of Integer)(allTris.Count)
-            mergedBP.AddRange(targetBodyParts)
-            For di = 0 To donorShapes.Count - 1
-                Dim dBP = donorBodyParts(di)
-                If dBP IsNot Nothing Then
-                    mergedBP.AddRange(dBP)
-                Else
-                    ' Donor had no NiSkinPartition — fall back to partition 0.
-                    mergedBP.AddRange(Enumerable.Repeat(-1, donorShapes(di).IR_Geometry.TriangleCount))
-                End If
-            Next
-            sliderSet.NIFContent.SetTriangleBodyParts(targetNifRaw, mergedBP)
-        End If
-
-        sliderSet.NIFContent.UpdateSkinPartitions(targetNifRaw)
-
-        ' ── 6. Merge OSD blocks: donor deltas offset into target blocks ───────
-        Dim osdFilename = sliderSet.LocalOsdFileName
-
+        ' ── 3b. The donors' slider data, one list per slider, offset into the merged vertices: read before the NIF changes ───
+        Dim donorDiffs As New List(Of List(Of OSD_DataDiff_Class))(sliderSet.Sliders.Count)
         For Each slider In sliderSet.Sliders
-            Dim targetBlock = Slider_Data_class.GetEditableTargetBlock(targetShape, slider, sliderSet, osdFilename)
-
+            ' 1c: a position delta moves with its vertex's map (not a uv, clamp or zap slider: those are not positions)
+            Dim posicional = Not (slider.IsUV OrElse slider.IsClamp OrElse slider.IsZap)
+            Dim diffs As New List(Of OSD_DataDiff_Class)()
             For di = 0 To donorShapes.Count - 1
-                Dim donor = donorShapes(di)
                 Dim vertOffset = donorOffsets(di)
-
-                ' Collect diffs from ALL donor entries (local + external).
-                Dim donorDatas = slider.Datas.Where(
-                Function(d) d.Target.Equals(donor.Target, StringComparison.OrdinalIgnoreCase)).
-                                ToList()
-                If donorDatas.Any(Function(d) d.Islocal) Then
-                    donorDatas = donorDatas.Where(Function(d) d.Islocal).ToList()
-                End If
-
-                ' 1c: a position delta moves with its vertex's map (not a uv, clamp or zap slider: those are not positions)
                 Dim mapas = mapasDonante(di)
-                Dim posicional = Not (slider.IsUV OrElse slider.IsClamp OrElse slider.IsZap)
-                Dim diffs = donorDatas.
-                    SelectMany(Function(d) d.RelatedOSDBlocks).
-                    SelectMany(Function(b) b.SnapshotDiffs()).
+                diffs.AddRange(ShapeDuplicacionNucleo.DatosDeLaShape(slider, donorShapes(di)).Diffs.
+                    SelectMany(Function(d) d).
+                    SelectMany(Function(b) b).
                     Select(Function(d)
                                Dim q As New System.Numerics.Vector3(d.X, d.Y, d.Z)
                                If posicional AndAlso d.Index >= 0 AndAlso d.Index < mapas.Length Then q = mapas(d.Index).Delta(q)
                                Return New OSD_DataDiff_Class() With {.Index = d.Index + vertOffset, .X = q.X, .Y = q.Y, .Z = q.Z}
-                           End Function).
-                    ToList()
-                If diffs.Count = 0 Then Continue For
-
-                targetBlock.DataDiff.AddRange(diffs)
+                           End Function))
             Next
+            donorDiffs.Add(diffs)
+        Next
 
+        Dim donorNifShapes = donorShapes.Select(Function(d) d.RelatedNifShape).ToList()
+        ShapeDuplicacionNucleo.CambiarNif(sliderSet, "merge",
+            Sub()
+                ' ── Apply all geometry via centralized helper (fully polymorphic) ─────
+                SkinningHelper.ApplyShapeGeometry(targetGeom, allTris, mergedArrays, mergedProvenance)
+
+                ' ── 4b. Merge-specific metadata append (BSSubIndex Segments + BSMeshLOD lossy).
+                ' The adapter's provenance handler preserves target Segments correctly (same-shape
+                ' entries → counted) but skips cross-shape entries (donors).  Append donor segments
+                ' here with proper StartIndex offset so dismember regions survive merge.  Only
+                ' applies when target is BSTriShape family (BSSubIndex/BSMeshLOD specifically);
+                ' for NiTri family targets MergeMetadataAfterApply no-ops internally.
+                MergeMetadataAfterApply(targetGeom, donorShapes)
+
+                ' ── 5. Update BSSkin_Instance bones and bone data ────────────────────
+                If targetSkin IsNot Nothing Then
+                    targetSkin.Bones.Clear()
+                    For Each idx In mergedBoneNifIndices
+                        targetSkin.Bones.AddBlockRef(idx)
+                    Next
+                    Dim tbd = TryCast(sliderSet.NIFContent.Blocks(targetSkin.Data.Index), BSSkin_BoneData)
+                    If tbd IsNot Nothing Then tbd.BoneList = mergedBoneTrans
+                End If
+
+                targetGeom.UpdateBounds()
+
+                ' ── 5b. Reconcile NiSkinInstance + NiSkinData STRUCTURE for SSE shapes ───
+                ' BSSkin_Instance (FO4) was handled above.  For NiSkinInstance (SSE/Oblivion):
+                ' the per-vertex NiSkinData.BoneList[].VertexWeights are NO LONGER authored here.
+                ' They were already written ONCE, completely and correctly for ALL merged vertices
+                ' (target + donors), by BSTriShapeGeometry.SetSkinning → RebuildNiSkinData during the
+                ' ApplyShapeGeometry call above (step "Apply all geometry via centralized helper"):
+                ' that call passes the FULL merged per-vertex skinning whose donor bone indices were
+                ' already remapped to the merged palette in step 2, and RebuildNiSkinData re-inits and
+                ' repopulates every bone's VertexWeights from it.  Re-appending donor weights here would
+                ' DOUBLE-WRITE them (each donor vertex listed twice, weights summing to 2.0).
+                '
+                ' What RebuildNiSkinData does NOT touch — and what step 5b therefore still reconciles —
+                ' is the bone PALETTE / BoneList structure: the NiSkinInstance.Bones block-ref array and
+                ' growing BoneList so its Count matches that palette (bones with zero weights included).
+                ' The merged palette (niMergedBoneNifIndices) was computed ONCE in step 1b — the same
+                ' palette the inline per-vertex remap in step 2 (and hence RebuildNiSkinData) used — so
+                ' both representations stay in sync.
+                If niSkinInst IsNot Nothing Then
+                    ' Write merged bone list back to NiSkinInstance (palette block-refs; RebuildNiSkinData
+                    ' does NOT write this).
+                    niSkinInst.Bones.SetIndices(niMergedBoneNifIndices)
+                    niSkinInst.NumBones = CUInt(niMergedBoneNifIndices.Count)
+
+                    Dim niSkinData = sliderSet.NIFContent.GetBlock(niSkinInst.Data)
+                    If niSkinData IsNot Nothing Then
+                        ' Grow BoneList to the merged palette count so BoneList.Count matches the Bones
+                        ' palette even for bones with no weights.  Donor-unique bone BINDS are copied
+                        ' from the donor below (mergedBind, built in step 1b) — mirroring the FO4
+                        ' mergedBoneTrans path: the per-bone SkinTransform is the skin-to-bone bind that
+                        ' both WM's renderer (NifRenderableShape.vb → New Transform_Class(bon)) and the
+                        ' in-game engine read, so a default identity here deformed donor-unique-weighted
+                        ' vertices wrongly.  Under the merge's same-skin-space assumption (donor vertex
+                        ' positions concatenated into the target buffer, shared bones reuse the target
+                        ' bind) the donor's stored skin-to-bone equals OS's recomputed value, so COPYING
+                        ' it is correct.
+                        Do While niSkinData.BoneList.Count < niMergedBoneNifIndices.Count
+                            niSkinData.BoneList.Add(New BoneData())
+                        Loop
+                        niSkinData.NumBones = CUInt(niSkinData.BoneList.Count)
+
+                        ' Init only still-Nothing VertexWeights lists (BoneData is a struct).  Lists
+                        ' RebuildNiSkinData already populated are left intact; this only covers
+                        ' palette-padding bones added above that carry no weights.
+                        For b = 0 To niSkinData.BoneList.Count - 1
+                            Dim bd = niSkinData.BoneList(b)
+                            If bd.VertexWeights Is Nothing Then
+                                bd.VertexWeights = New List(Of BoneVertData)()
+                                niSkinData.BoneList(b) = bd
+                            End If
+                        Next
+
+                        ' Write the merged per-bone bind into BoneList: SkinTransform + BoundingSphere
+                        ' only.  Idempotent for shared bones (mergedBind was seeded from the target's
+                        ' own BoneList); replaces the identity bind with the donor's real bind for
+                        ' donor-unique bones.  VertexWeights/NumVertices are left untouched — those are
+                        ' authored by RebuildNiSkinData and recomputed just below.
+                        Dim bindCount As Integer = Math.Min(niSkinData.BoneList.Count,
+                                                            If(niMergedBind IsNot Nothing, niMergedBind.Count, 0))
+                        For b = 0 To bindCount - 1
+                            Dim bd = niSkinData.BoneList(b)
+                            bd.SkinTransform = niMergedBind(b).SkinTransform
+                            bd.BoundingSphere = niMergedBind(b).BoundingSphere
+                            niSkinData.BoneList(b) = bd
+                        Next
+
+                        ' Recompute per-bone NumVertices from the now-single-write VertexWeights counts
+                        ' (idempotent with RebuildNiSkinData's own NumVertices write).
+                        For b = 0 To niSkinData.BoneList.Count - 1
+                            Dim bd = niSkinData.BoneList(b)
+                            bd.NumVertices = CUShort(If(bd.VertexWeights IsNot Nothing, bd.VertexWeights.Count, 0))
+                            niSkinData.BoneList(b) = bd
+                        Next
+                    End If
+                End If
+
+                ' ── 5d. Restore body-part assignments for all triangles (target + donors) ───
+                ' targetBodyParts is Nothing for FO4 → SetTriangleBodyParts is skipped entirely.
+                If targetBodyParts IsNot Nothing Then
+                    Dim mergedBP As New List(Of Integer)(allTris.Count)
+                    mergedBP.AddRange(targetBodyParts)
+                    For di = 0 To donorShapes.Count - 1
+                        Dim dBP = donorBodyParts(di)
+                        If dBP IsNot Nothing Then
+                            mergedBP.AddRange(dBP)
+                        Else
+                            ' Donor had no NiSkinPartition — fall back to partition 0.
+                            mergedBP.AddRange(Enumerable.Repeat(-1, donorShapes(di).IR_Geometry.TriangleCount))
+                        End If
+                    Next
+                    sliderSet.NIFContent.SetTriangleBodyParts(targetNifRaw, mergedBP)
+                End If
+
+                sliderSet.NIFContent.UpdateSkinPartitions(targetNifRaw)
+
+                ' The donors leave the NIF here, with the rest of what changes it; step 7 takes them out of the project.
+                For Each donorNif In donorNifShapes
+                    sliderSet.QuitarDelNif(donorNif)
+                Next
+            End Sub)
+        sliderSet.InvalidateAllLookupCaches()
+
+        ' ── 6. Merge OSD blocks: donor deltas (3b) into target blocks ───────
+        Dim osdFilename = sliderSet.LocalOsdFileName
+
+        For i = 0 To sliderSet.Sliders.Count - 1
+            Dim targetBlock = Slider_Data_class.GetEditableTargetBlock(targetShape, sliderSet.Sliders(i), sliderSet, osdFilename)
+            targetBlock.DataDiff.AddRange(donorDiffs(i))
             targetBlock.RebuildCompactArrays()
         Next
 
-        ' ── 7. Remove donor entries from BaseMaterials ────────────────────────
-        Dim bm = sliderSet.NIFContent.BaseMaterials
+        ' ── 7. Remove donor shapes from the project (OSD + XML + slider datas): they are already out of the NIF ────
         For Each donor In donorShapes
-            Dim donorNifName = donor.RelatedNifShape?.Name?.String
-            If donorNifName IsNot Nothing Then bm.Remove(donorNifName)
-        Next
-
-        ' ── 8. Remove donor shapes (NIF blocks + OSD + XML + slider datas) ────
-        ' RemoveShape handles everything; call after OSD merge so donor blocks
-        ' are still accessible during step 6.
-        For Each donor In donorShapes
-            sliderSet.RemoveShape(donor)
+            sliderSet.QuitarDelProyecto(donor)
         Next
 
         sliderSet.InvalidateAllLookupCaches()

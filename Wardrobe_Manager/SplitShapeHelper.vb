@@ -141,80 +141,84 @@ Public Class SplitShapeHelper
         ' BSGeometrySegmentData.DeepClone) and _segmentData (BSGeometrySegmentSharedData
         ' .DeepClone) — split half ends up with structurally independent segmentation, no
         ' alias breaking required from app side.
-        ' Clon del bloque + su ANIMACION (ControlledBlocks por ref/nombre, ObjectPalette), con reversion si falla:
-        ' sede unica en la libreria, compartida con Clone. Va ANTES de tocar la geometria: si la copia de animacion
-        ' falla, el NIF queda como estaba y el original sin compactar.
-        Dim clonado = sliderSet.NIFContent.ClonarShapeConAnimacion(origNif, splitName)
-        Dim splitNifRaw As INiShape = clonado.Clon
+        ' Clon del bloque + su ANIMACION (ControlledBlocks por ref/nombre, ObjectPalette): sede unica en la libreria,
+        ' compartida con Clone. Si algo falla ahi o despues, CambiarNif deja el NIF como estaba y el original sin compactar.
+        Dim clonado As (Clon As INiShape, Ajenos As Integer) = Nothing
 
-        ' Polymorphic split-shape adapter — BSTriShape-family clones into BSTriShape,
-        ' NiTriShape-family clones into NiTriShape (NiflySharp's CloneShape preserves the
-        ' concrete type).  Reuse the existing origGeom from the entry block.
-        Dim splitGeom As IShapeGeometry = If(splitNifRaw Is Nothing, Nothing,
-                                              ShapeGeometryFactory.[For](splitNifRaw, sliderSet.NIFContent))
+        ' 6b. Los morphs de las dos mitades, leidos y renumerados antes de tocar el NIF: si algo ahi falla, no cambio nada.
+        Dim morphs = sliderSet.Sliders.
+            Select(Function(sl) (Slider:=sl, Fuente:=ShapeDuplicacionNucleo.DatosDeLaShape(sl, shape))).
+            Where(Function(m) m.Fuente.Datos.Count > 0).
+            Select(Function(m) (m.Slider, m.Fuente.Datos,
+                                Quedan:=m.Fuente.Diffs.Select(Function(d) d.Select(Function(b) ShapeDuplicacionNucleo.RemapDiffs(b, origRemap)).ToList()).ToList(),
+                                Nuevos:=ShapeDuplicacionNucleo.RemapDiffs(m.Fuente.Diffs.SelectMany(Function(d) d).SelectMany(Function(b) b), splitRemap))).ToList()
 
-        ' 7. Update vertex data via centralized helper (snapshot -> filter -> apply).
-        Dim snap = SkinningHelper.SnapshotSeparateArrays(origGeom)
-        Dim origArrays = snap.FilterByIndices(usedOrig)
-        Dim splitArrays = snap.FilterByIndices(usedSplit)
+        ShapeDuplicacionNucleo.CambiarNif(sliderSet, "split",
+            Sub()
+                clonado = sliderSet.NIFContent.ClonarShapeConAnimacion(origNif, splitName)
+                Dim splitNifRaw As INiShape = clonado.Clon
 
-        ' Provenance maps for both halves so ApplyShapeGeometry can redistribute Segments
-        ' / LOD sizes when the underlying shape is BSSubIndex / BSMeshLOD / BSSegmented.
-        Dim origProv = TriangleRemap.SameShape(origTriOldIdx)
-        Dim splitProv = TriangleRemap.SameShape(splitTriOldIdx)
+                ' Polymorphic split-shape adapter — BSTriShape-family clones into BSTriShape,
+                ' NiTriShape-family clones into NiTriShape (NiflySharp's CloneShape preserves the
+                ' concrete type).  Reuse the existing origGeom from the entry block.
+                Dim splitGeom As IShapeGeometry = If(splitNifRaw Is Nothing, Nothing,
+                                                      ShapeGeometryFactory.[For](splitNifRaw, sliderSet.NIFContent))
 
-        ' Unified apply: ShapeArrays (positions/normals/tangents/uvs/colors + Skinning) +
-        ' triangles + provenance.  Works for BSTriShape family AND NiTriShape family —
-        ' the adapter's ResizeVertices + per-field setters + SetSkinning handle the
-        ' layout differences internally.
-        SkinningHelper.ApplyShapeGeometry(origGeom, origTris, origArrays, origProv)
-        If splitGeom IsNot Nothing Then
-            SkinningHelper.ApplyShapeGeometry(splitGeom, splitTris, splitArrays, splitProv)
-        End If
+                ' 7. Update vertex data via centralized helper (snapshot -> filter -> apply).
+                Dim snap = SkinningHelper.SnapshotSeparateArrays(origGeom)
+                Dim origArrays = snap.FilterByIndices(usedOrig)
+                Dim splitArrays = snap.FilterByIndices(usedSplit)
 
-        ' 7b. LOCKEDNORM al espacio nuevo, en LAS DOS MITADES. Va acá —después de escribir la geometría—
-        ' por la misma razón que en el zap del build: el extra data pertenece al bloque de la shape, no a
-        ' los arrays, así que sobrevive intacto a `ApplyShapeGeometry` y hay que renumerarlo aparte.
-        origGeom.RemapLockedNormalIndices(origCollapse)
-        splitGeom?.RemapLockedNormalIndices(splitCollapse)
+                ' Provenance maps for both halves so ApplyShapeGeometry can redistribute Segments
+                ' / LOD sizes when the underlying shape is BSSubIndex / BSMeshLOD / BSSegmented.
+                Dim origProv = TriangleRemap.SameShape(origTriOldIdx)
+                Dim splitProv = TriangleRemap.SameShape(splitTriOldIdx)
 
-        origGeom.UpdateBounds()
-        splitGeom?.UpdateBounds()
+                ' Unified apply: ShapeArrays (positions/normals/tangents/uvs/colors + Skinning) +
+                ' triangles + provenance.  Works for BSTriShape family AND NiTriShape family —
+                ' the adapter's ResizeVertices + per-field setters + SetSkinning handle the
+                ' layout differences internally.
+                SkinningHelper.ApplyShapeGeometry(origGeom, origTris, origArrays, origProv)
+                If splitGeom IsNot Nothing Then
+                    SkinningHelper.ApplyShapeGeometry(splitGeom, splitTris, splitArrays, splitProv)
+                End If
 
-        ' 8. Skin partitions — regeneration via NifContent for both halves; handles
-        ' BSTriShape and NiTriShape uniformly (both go through UpdateSkinPartitions).
-        sliderSet.NIFContent.RemapSkinPartitionTriangles(origNif, origRemap)
-        If splitNifRaw IsNot Nothing Then sliderSet.NIFContent.RemapSkinPartitionTriangles(splitNifRaw, splitRemap)
-        sliderSet.NIFContent.UpdateSkinPartitions(origNif)
-        If splitNifRaw IsNot Nothing Then sliderSet.NIFContent.UpdateSkinPartitions(splitNifRaw)
+                ' 7b. LOCKEDNORM al espacio nuevo, en LAS DOS MITADES. Va acá —después de escribir la geometría—
+                ' por la misma razón que en el zap del build: el extra data pertenece al bloque de la shape, no a
+                ' los arrays, así que sobrevive intacto a `ApplyShapeGeometry` y hay que renumerarlo aparte.
+                origGeom.RemapLockedNormalIndices(origCollapse)
+                splitGeom?.RemapLockedNormalIndices(splitCollapse)
 
-        ' 9-10. Material propio (NO alias), nodo <Shape> y Shape_class: nucleo compartido con Clone.
-        ShapeDuplicacionNucleo.RegistrarMaterial(sliderSet, origNif.Name.String, splitName)
+                origGeom.UpdateBounds()
+                splitGeom?.UpdateBounds()
+
+                ' 8. Skin partitions — regeneration via NifContent for both halves; handles
+                ' BSTriShape and NiTriShape uniformly (both go through UpdateSkinPartitions).
+                sliderSet.NIFContent.RemapSkinPartitionTriangles(origNif, origRemap)
+                If splitNifRaw IsNot Nothing Then sliderSet.NIFContent.RemapSkinPartitionTriangles(splitNifRaw, splitRemap)
+                sliderSet.NIFContent.UpdateSkinPartitions(origNif)
+                If splitNifRaw IsNot Nothing Then sliderSet.NIFContent.UpdateSkinPartitions(splitNifRaw)
+
+                ' 9. Material propio (NO alias).
+                ShapeDuplicacionNucleo.RegistrarMaterial(sliderSet, origNif.Name.String, splitName)
+            End Sub)
+
+        ' 10. Nodo <Shape> y Shape_class: nucleo compartido con Clone.
         ShapeDuplicacionNucleo.AgregarShapeAlProyecto(shape, sliderSet, splitName, heredarDataFolder:=True)
 
         ' 11. OSD: los bloques externos son de solo lectura; todo remapeo va a copias locales. La mitad ORIGINAL se
         ' reescribe con su remapeo (exclusivo de Split); la nueva recibe el suyo por el nucleo compartido.
-        For Each slider In sliderSet.Sliders
-            Dim fuente = ShapeDuplicacionNucleo.DatosDeLaShape(slider, shape)
-            If fuente.Datos.Count = 0 Then Continue For
-
-            Dim allDiff As New List(Of OSD_DataDiff_Class)()
-            For d = 0 To fuente.Datos.Count - 1
-                Dim sourceDiffs = fuente.Diffs(d)
-                For Each diffList In sourceDiffs
-                    allDiff.AddRange(diffList)
-                Next
-                Dim editableBlocks = fuente.Datos(d).MaterializeEditableLocalBlocks()
+        For Each m In morphs
+            For d = 0 To m.Datos.Count - 1
+                Dim editableBlocks = m.Datos(d).MaterializeEditableLocalBlocks()
                 For i = 0 To editableBlocks.Count - 1
-                    Dim kept = ShapeDuplicacionNucleo.RemapDiffs(sourceDiffs(i), origRemap)
                     editableBlocks(i).DataDiff.Clear()
-                    editableBlocks(i).DataDiff.AddRange(kept)
+                    editableBlocks(i).DataDiff.AddRange(m.Quedan(d)(i))
                     editableBlocks(i).RebuildCompactArrays()
                 Next
             Next
 
-            ShapeDuplicacionNucleo.EscribirMorphsDelNuevo(sliderSet, slider, splitName,
-                                                          ShapeDuplicacionNucleo.RemapDiffs(allDiff, splitRemap))
+            ShapeDuplicacionNucleo.EscribirMorphsDelNuevo(sliderSet, m.Slider, splitName, m.Nuevos)
         Next
 
         ' 12. Clear mask on original and rebuild caches.
