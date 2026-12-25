@@ -2593,18 +2593,8 @@ Public Class Editor_Form
         If MsgBox("Are you sure you want to delete this slider?", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             Iniciado_Edit()
 
-            For Each dat In SelectedZap.Datas.ToList
-                For Each bl In dat.RelatedLocalOSDBlocks.ToList
-                    bl.ParentOSDContent.Blocks.Remove(bl)
-                Next
-                SelectedZap.Nodo.RemoveChild(dat.Nodo)
-                SelectedZap.Datas.Remove(dat)
-            Next
-            Selected_Slider.Nodo.RemoveChild(SelectedZap.Nodo)
-            Selected_Slider.Sliders.Remove(SelectedZap)
-            Selected_Slider.NotifySlidersChanged()
+            Selected_Slider.QuitarSlider(SelectedZap)
             SelectedZap = Nothing
-            Selected_Slider.InvalidateAllLookupCaches()
             _LastSliderLayoutSignature = ""
             Actualiza_Preset()
 
