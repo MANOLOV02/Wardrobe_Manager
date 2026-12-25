@@ -4115,7 +4115,8 @@ Public Class SliderSet_Class
                 salida.Add(s)
                 Continue For
             End If
-            For Each d In s.Datas
+            primero.Repetidos.Add(s)
+            For Each d In s.Datas.ToList()
                 ' Ya cubierto por TARGET: el canonico resuelve con TargetDataName, que devuelve el
                 ' PRIMER dataFile de ese target, asi que un segundo para el mismo target le queda muerto.
                 If primero.Datas.Any(Function(x) String.Equals(x.Target, d.Target, StringComparison.Ordinal)) Then Continue For
@@ -4126,8 +4127,9 @@ Public Class SliderSet_Class
                 ' SoS/TNG de UBE) que antes cargaban. El canonico tampoco los distingue: su
                 ' DataFileName busca por dataName y devuelve el primero.
                 If primero.Datas.Any(Function(x) String.Equals(x.Nombre, d.Nombre, StringComparison.OrdinalIgnoreCase)) Then Continue For
-                Dim nodo = d.Nodo
-                primero.Datas.Add(New Slider_Data_class(nodo, primero))
+                s.Datas.Remove(d)
+                d.ParentSlider = primero
+                primero.Datas.Add(d)
             Next
         Next
         Return salida
@@ -5132,21 +5134,38 @@ Public Class SliderSet_Class
     ''' <summary>La mitad del proyecto de <see cref="RemoveShape"/>: los datos de slider de la shape, sus bloques OSD locales, sus nodos del .osp
     ''' y ella. No toca el NIF.</summary>
     Friend Sub QuitarDelProyecto(Shape As Shape_class)
-        For Each slid In Sliders
-            For Each dat In slid.Datas.ToList
-                If dat.RelatedShape Is Shape Then
-                    For Each block In dat.RelatedLocalOSDBlocks.ToList
-                        OSDContent_Local.Blocks.Remove(block)
-                    Next
-                    dat.Nodo.ParentNode.RemoveChild(dat.Nodo)   ' no siempre es slid.Nodo: el de un <Slider> repetido (FusionaSlidersHomonimos) sigue en el suyo
-                    slid.Datas.Remove(dat)
-                End If
-            Next
-        Next
+        QuitarDatos(Sliders.SelectMany(Function(slid) slid.DatasDelOsp()).Where(Function(dat) dat.RelatedShape Is Shape).ToList())
         Nodo.RemoveChild(Shape.Nodo)
         Shapes.Remove(Shape)
         InvalidateAllLookupCaches()
     End Sub
+
+    ''' <summary>Saca un slider del proyecto: sus datos, sus bloques OSD locales y todos los nodos &lt;Slider&gt; del .osp que la app lee como el
+    ''' (<see cref="Slider_class.Repetidos"/>): si quedaba uno, el slider borrado volvia al reabrir.</summary>
+    Friend Sub QuitarSlider(slid As Slider_class)
+        QuitarDatos(slid.DatasDelOsp().ToList())
+        For Each s In slid.Repetidos
+            Nodo.RemoveChild(s.Nodo)
+        Next
+        Nodo.RemoveChild(slid.Nodo)
+        Sliders.Remove(slid)
+        NotifySlidersChanged()
+        InvalidateAllLookupCaches()
+    End Sub
+
+    ''' <summary>Saca esos &lt;Data&gt; del .osp y de su slider, y del .osd local sus bloques, salvo los que nombra algun dato que queda. La unica baja de
+    ''' datos: la usan <see cref="QuitarDelProyecto"/> y <see cref="QuitarSlider"/>, que invalidan los indices al terminar.</summary>
+    Private Sub QuitarDatos(datos As List(Of Slider_Data_class))
+        For Each dat In datos
+            dat.Nodo.ParentNode.RemoveChild(dat.Nodo)   ' no siempre es el nodo de su slider: el de un <Slider> repetido sigue en el suyo
+            dat.ParentSlider.Datas.Remove(dat)
+        Next
+        Dim quedan As New HashSet(Of String)(Sliders.SelectMany(Function(s) s.DatasDelOsp()).Where(Function(d) d.Islocal).Select(Function(d) d.Nombre), StringComparer.OrdinalIgnoreCase)
+        For Each block In datos.Where(Function(d) d.Islocal AndAlso Not quedan.Contains(d.Nombre)).SelectMany(Function(d) d.RelatedLocalOSDBlocks).ToList()
+            OSDContent_Local.Blocks.Remove(block)
+        Next
+    End Sub
+
     ''' <summary>Path Data-relative con prefijo "Data\" para el NiStringExtraData SMP, desde un path de disco
     ''' del XML (convención KS Hairdos = "Data\meshes\...\x.xml"). Usado al grabar/buildear para ajustar el
     ''' link in-NIF a dónde queda el sidecar.</summary>
@@ -5710,6 +5729,18 @@ Public Class Slider_class
     Public Property ParentSliderSet As SliderSet_Class
 
     Public Property Datas As New List(Of Slider_Data_class)
+
+    ''' <summary>Los otros &lt;Slider&gt; del .osp con este nombre, que la app lee como este (SliderSet_Class.FusionaSlidersHomonimos). A cada uno le quedan
+    ''' en <see cref="Datas"/> los datos descartados; los tomados estan en los de este, con su nodo donde estaba.</summary>
+    Friend ReadOnly Property Repetidos As New List(Of Slider_class)
+
+    ''' <summary>Los datos de este slider y los que se descartaron de sus repetidos: todo lo que el .osp dice de el.</summary>
+    Friend Iterator Function DatasDelOsp() As IEnumerable(Of Slider_Data_class)
+        For Each d In Datas : Yield d : Next
+        For Each s In Repetidos
+            For Each d In s.Datas : Yield d : Next
+        Next
+    End Function
 
     Sub New(ByRef el As XmlNode, ByRef Sliderset As SliderSet_Class)
         Nodo = el
