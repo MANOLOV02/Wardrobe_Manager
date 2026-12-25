@@ -370,7 +370,12 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
             Return -1
         End If
 
-        Dim boneBlockIndex = EnsureBaseBoneNodeExistsInNif(shape.ParentSliderSet, boneName, report)
+        ' pre-S7 paso 10 (F1-3, rv-36 B1): EnsureBaseBoneNodeExistsInNif climbs the base skeleton by GetParentNodeSkeleton (the engine's parent,
+        ' NifLinkLaw); ONE Link of the skeleton for the whole climb (rv-37: never one per step)
+        Dim boneBlockIndex As Integer
+        Using NifStaticState.Ambito(SkeletonInstance.Default.Skeleton)
+            boneBlockIndex = EnsureBaseBoneNodeExistsInNif(shape.ParentSliderSet, boneName, report)
+        End Using
         If boneBlockIndex < 0 Then Return -1
 
         If skin.Bones Is Nothing Then skin.Bones = New NiBlockPtrArray(Of NiNode)
@@ -559,7 +564,13 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         ' matsBind_anchor = bindT_anchor ∘ stored_anchor (the matrix the renderer computes for the anchor).
         ' We want matsBind_new = matsBind_anchor so the new bone composes vertices into the same
         ' shape-coordinate frame ⇒ stored_new = inv(bindT_new) ∘ matsBind_anchor.
-        Dim matsBindAnchor = anchorBindBone.OriginalGetGlobalTransform.ComposeTransforms(existingPaletteBoneTrans(anchorIdx))
+        ' pre-S7 paso 14c (F1-6, C3; propuesta §2.4 role (f)): the product by the skeleton's game's operator* (Transform_Class.ComposeDelMotor,
+        ' as the skeleton's chains, SkinningHelper.MovedBoneWorld); the solve below (an inverse, role (e)) stays the app's algebra
+        Dim matsBindAnchor = anchorBindBone.OriginalGetGlobalTransform.ComposeDelMotor(existingPaletteBoneTrans(anchorIdx), SkeletonInstance.Default.JuegoDelEsqueleto)
+#If DEBUG Then
+        ' EspacioDeShapeGate [pwc-bind]'s directed mutant: the app's ComposeTransforms in place of the engine's product (before paso 14c)
+        If WM_RenderExtensions.GateMutantOn("pwc-app-product") Then matsBindAnchor = anchorBindBone.OriginalGetGlobalTransform.ComposeTransforms(existingPaletteBoneTrans(anchorIdx))
+#End If
         Return bindBoneNew.OriginalGetGlobalTransform.Inverse.ComposeTransforms(matsBindAnchor)
     End Function
 
@@ -635,7 +646,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
     Private Shared Function ResolveSkin(shape As Shape_class, nifShape As INiShape) As INiSkin
         If shape Is Nothing OrElse nifShape Is Nothing OrElse shape.ParentSliderSet Is Nothing OrElse shape.ParentSliderSet.NIFContent Is Nothing Then Return Nothing
         If nifShape.SkinInstanceRef Is Nothing OrElse nifShape.SkinInstanceRef.Index < 0 Then Return Nothing
-        Return TryCast(shape.ParentSliderSet.NIFContent.Blocks(nifShape.SkinInstanceRef.Index), INiSkin)
+        Return TryCast(shape.ParentSliderSet.NIFContent.GetBlock(nifShape.SkinInstanceRef), INiSkin)   ' a link to no block of the file: no skin, not an exception
     End Function
 
     Private Shared Function GetShapeBoneNames(shape As Shape_class, Optional nifShape As INiShape = Nothing) As List(Of String)

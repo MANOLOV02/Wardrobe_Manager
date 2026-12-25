@@ -13,6 +13,9 @@ Imports OpenTK.Mathematics
 Public Class Editor_Form
     Public Property SavedTargetProject As Boolean = False
     Public Property WroteFilesToDisk As Boolean = False
+    ''' <summary>E8 (23-dic): las claves de los materiales que «Mat Save» y «Save as» escribieron en esta sesion. Las lee Open_Editor al cerrar: los
+    ''' otros proyectos cargados que los usan se releen.</summary>
+    Friend ReadOnly MaterialesGuardados As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
 
     Private _OriginalSlider As SliderSet_Class = Nothing
     Private Last_BMP_Name As String = ""
@@ -25,6 +28,13 @@ Public Class Editor_Form
     Public Event Edit_Ended()
     Public Grabable As Boolean = True
     Private _Editando As Boolean = False
+    ''' <summary>E10 (23-dic): los bloques de la shape elegida como estaban al elegirla, tras un «Mat Save» o tras un cambio de bloque (Convert, Make
+    ''' hidden / renderable): lo que Cancel repone. La transparencia la repone toda relectura del material (Lee_Comboselected_Material).</summary>
+    Private _bloquesAnotados As Nifcontent_Class_Manolo.BloquesAnotados = Nothing
+    ''' <summary>E3 (23-dic): los bloques que ya tuvieron color de un tipo de tinte: no se les pone el gris inicial (<see cref="PonerTinteInicial"/>).</summary>
+    Private ReadOnly _conTinte As New HashSet(Of (Bloque As BSLightingShaderProperty, Tipo As NiflySharp.Enums.BSLightingShaderType))
+    ''' <summary>24-dic: los flags que cada bloque de Skyrim tenia al dejar cada tipo: volver a ese tipo le devuelve su marca (EscribirTipoEnBloque).</summary>
+    Private ReadOnly _flagsPorTipo As New Dictionary(Of (Bloque As BSLightingShaderProperty, Tipo As NiflySharp.Enums.BSLightingShaderType), ULong)
     Private _SuppressTrackbarEvent As Boolean = False
     ''' <summary>Material sin cambios pendientes. UNA sola sede: la leen <see cref="Iniciado_Edit"/> y el
     ''' enablement de los botones Convert / Make helper de la pestana Tools.
@@ -115,6 +125,7 @@ Public Class Editor_Form
             ' OrdinalIgnoreCase. Usar Nombre compilaria y dejaria el refresco en un no-op mudo.
             Dim nif = Selected_Shape.ParentSliderSet.NIFContent
             nif.BaseMaterials(Selected_Shape.RelatedNifShape.Name.String) = nif.GetRelatedMaterial(Selected_Shape.RelatedNifShape)
+            If Not WM_RenderExtensions.GateMutantOn("ed10-block-not-noted") Then AnotarBloques()
             Lee_Materials()
         End If
         Iniciado_Edit()
@@ -205,8 +216,8 @@ Public Class Editor_Form
         Dim nif = s?.ParentSliderSet?.NIFContent
         Dim limpio = MaterialLimpio
         Dim reapuntable As Boolean = s IsNot Nothing AndAlso nif IsNot Nothing AndAlso nif.AdmiteReapuntarPorRef(s.RelatedNifShape)
-        btnConvertToRenderable.Enabled = reapuntable AndAlso s.IR_IsHelperShape AndAlso limpio
-        btnMakeHelper.Enabled = reapuntable AndAlso Not s.IR_IsHelperShape AndAlso limpio
+        btnConvertToRenderable.Enabled = reapuntable AndAlso s.IR_IsHiddenInFile AndAlso limpio
+        btnMakeHelper.Enabled = reapuntable AndAlso Not s.IR_IsHiddenInFile AndAlso limpio
 
         Dim motivo As String
         If s Is Nothing OrElse nif Is Nothing Then
@@ -1193,9 +1204,28 @@ Public Class Editor_Form
         ButtonRemoveSHape.Enabled = ComboBoxShapes.Items.Count > 1
         ButtonRenameShape.Enabled = ComboBoxShapes.Items.Count > 0
         Habilita_Mask_Buttons()
+        AnotarBloques()
         Lee_Materials()
         Update_Grayscale()
         MarcaBones()
+        MuestraDesplazamientoDelEsqueleto()
+    End Sub
+
+    ''' <summary>B2 (user decision 22-dec-2026, «show the datum, no notice»): «Skeleton offset: n u» for the selected shape - how far the chosen
+    ''' skeleton moves it from the bind pose its file declares (SkinningHelper.DesplazamientoDelEsqueletoDe, computed each time it is shown: on a
+    ''' selection and on each load, PreviewControl.GeometriaCargada - every edit that writes the shape's vertices, weights or bones reloads it, so
+    ''' nothing is left stale); empty for a shape with no skin of its file or not drawn yet. No threshold, no colour.</summary>
+    Private Sub MuestraDesplazamientoDelEsqueleto()
+        Dim texto = ""
+        If Selected_Shape IsNot Nothing AndAlso EditPreviewControl?.Model?.meshes IsNot Nothing Then
+            For Each m In EditPreviewControl.Model.meshes
+                If m?.MeshData Is Nothing OrElse m.MeshData.Shape IsNot Selected_Shape Then Continue For
+                Dim d = SkinningHelper.DesplazamientoDelEsqueletoDe(m.MeshData.Shape, m.MeshData.Meshgeometry, EditPreviewControl.Intent?.SkeletonResolver?.ResolveFor(m.MeshData.Shape))
+                If d.HasValue Then texto = $"Skeleton offset: {d.Value.ToString("G4", Globalization.CultureInfo.InvariantCulture)} u"
+                Exit For
+            Next
+        End If
+        LabelSkeletonOffset.Text = texto
     End Sub
     Private Sub Lee_Materials()
         Dim idx As Integer
@@ -1221,6 +1251,23 @@ Public Class Editor_Form
             End If
         End If
     End Sub
+    Private Sub AnotarBloques()
+        _bloquesAnotados = Selected_Slider.NIFContent.AnotarBloques(Selected_Shape.RelatedNifShape)
+    End Sub
+
+    ''' <summary>E3 (decision del usuario, 22-dic): un bloque que pasa a SkinTint o HairTint y nunca tuvo color de ese tipo empieza en gris medio, el
+    ''' neutro con el que se lee un material sin tinte (Create_From_Shader). Va en el BLOQUE y antes de releer el material: puesto en el
+    ''' material quedaria como una edicion sin guardar.</summary>
+    Private Sub PonerTinteInicial(bloque As BSLightingShaderProperty, anterior As NiflySharp.Enums.BSLightingShaderType)
+        _conTinte.Add((bloque, anterior))
+        If Not _conTinte.Add((bloque, bloque.ShaderType_SK_FO4)) AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-grey-always") Then Return
+        Dim gris As New NiflySharp.Structs.Color3(128 / 255.0F, 128 / 255.0F, 128 / 255.0F)
+        Select Case bloque.ShaderType_SK_FO4
+            Case NiflySharp.Enums.BSLightingShaderType.SkinTint : bloque.SkinTintColor = gris
+            Case NiflySharp.Enums.BSLightingShaderType.HairTint : bloque.HairTintColor = gris
+        End Select
+    End Sub
+
     Private Sub PropertyGrid1_PropertyValueChanged(s As Object, e As PropertyValueChangedEventArgs) Handles PropertyGrid1.PropertyValueChanged
         Dim oldTexture As String = TryCast(e.OldValue, String)
         Dim newTexture As String = Nothing
@@ -1228,6 +1275,8 @@ Public Class Editor_Form
         If e.ChangedItem IsNot Nothing Then
             newTexture = TryCast(e.ChangedItem.Value, String)
         End If
+        ' Leida ahora: la relectura del material de mas abajo reemplaza las filas de la grilla.
+        Dim propiedad = e.ChangedItem?.Label
 
         If oldTexture IsNot Nothing OrElse newTexture IsNot Nothing Then
             If oldTexture IsNot Nothing Then
@@ -1265,21 +1314,40 @@ Public Class Editor_Form
                 Exit Sub
             End If
             Dim bslsp = TryCast(Selected_Shape.RelatedNifShader, BSLightingShaderProperty)
-            If bslsp IsNot Nothing Then Selected_Material.EscribirTipoEnBloque(Selected_Slider.NIFContent, bslsp)
+            If bslsp IsNot Nothing Then
+                _flagsPorTipo((bslsp, bslsp.ShaderType_SK_FO4)) = FO4UnifiedMaterial_Class.FlagsDelBloqueSse(bslsp)
+                Dim tenia As ULong = 0UL, loTuvo = _flagsPorTipo.TryGetValue((bslsp, Selected_Material.NifShaderType), tenia)
+                If WM_RenderExtensions.GateMutantOn("e3-mark-not-returned") Then loTuvo = False
+                Selected_Material.EscribirTipoEnBloque(Selected_Slider.NIFContent, bslsp, flagsConEseTipo:=If(loTuvo, tenia, New ULong?()))
+            End If
+            If bslsp IsNot Nothing AndAlso Not Selected_Material.ArchivoFo4Aplicado() Then
+                ' rev-56: el color inicial va en TODO cambio de tipo, tambien con otra edicion sin guardar: esa edicion se puede deshacer a mano, y Save
+                ' lee entonces el color del bloque.
+                If MaterialLimpio OrElse Not WM_RenderExtensions.GateMutantOn("ed10-grey-only-clean") Then PonerTinteInicial(bslsp, CType(e.OldValue, NiflySharp.Enums.BSLightingShaderType))
+                ' E3 (23-dic): parte del material se LEE del tipo del bloque (Facegen, Hair, SkinTint, el color, la escala del entorno): se relee, como al
+                ' elegir otra shape y volver. Con ediciones sin guardar no, porque releer las descarta: lo relee lo que las resuelva («Save as», Cancel, Save).
+                If MaterialLimpio AndAlso ComboBoxMaterials.SelectedIndex <> -1 AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-type-not-reread") AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-type-as-before") Then
+                    Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
+                End If
+            End If
             PropertyGrid1.Refresh()
         End If
 
-        ' ModelSpaceNormals toggle: needs TBN recalc + full VBO re-upload
-        Dim msnToggled As Boolean = (e.ChangedItem IsNot Nothing AndAlso e.ChangedItem.Label = "ModelSpaceNormals")
+        ' E6, E7 (23-dic): la transparencia editada va al bloque en el acto (EscribirAlphaEditada).
+        If propiedad IsNot Nothing AndAlso FO4UnifiedMaterial_Class.AlphaStatePropertyNames.Values.Contains(propiedad) AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-alpha-not-written") Then
+            Selected_Material.EscribirAlphaEditada(propiedad, Selected_Shape.RelatedNifShape, Selected_Slider.NIFContent)
+        End If
 
         Update_Grayscale()
         Iniciado_Edit()
 
-        If msnToggled Then
+        If propiedad = "ModelSpaceNormals" Then
+            ' The full reload is all of it (E9, 23-dic): it reads the normals and tangents again, recalculates them only with «Recalculate normals» on and
+            ' fills the buffers. The recalculation that followed it ran on every shape with the box off too.
             Process_render_Changes(True)
-            ' ApplyMorph_CPU won't recalc TBN if no morph changed positions (dirty gets cleared).
-            ' Force RecalcTBN here so MSN->tangent gets normals regenerated from geometry,
-            ' and tangent->MSN gets VBOs repacked with skinNormalMat columns.
+#If DEBUG Then
+            ' WmMismaEscenaGate --mode editor-errors [e9 normals]: the recalculation after the reload.
+            If Not WM_RenderExtensions.GateMutantOn("ed10-msn-recalculated") Then Return
             For Each mesh In EditPreviewControl.Model.meshes
                 If Not IsNothing(mesh.MeshData.Meshgeometry) AndAlso mesh.MeshData.Meshgeometry.Vertices IsNot Nothing Then
                     Dim vertCount = mesh.MeshData.Meshgeometry.Vertices.Length
@@ -1290,6 +1358,7 @@ Public Class Editor_Form
                 End If
             Next
             EditPreviewControl.RefreshRender()
+#End If
         Else
             ' Non-MSN material property change — only textures need reprocess
             EditPreviewControl.ForceRerender(RenderDirtyFlags.Textures)
@@ -1343,6 +1412,8 @@ Public Class Editor_Form
         Iniciado_Edit()
     End Sub
     Private Sub Lee_Comboselected_Material(fullpath As String)
+        ' E10 (23-dic): releer el material descarta lo editado, tambien la transparencia que la grilla ya escribio en el bloque.
+        If _bloquesAnotados IsNot Nothing AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-alpha-not-restored") Then Selected_Slider.NIFContent.ReponerAlpha(_bloquesAnotados)
         Selected_Material = New FO4UnifiedMaterial_Class
         Dim prefix = MaterialsPrefix
         Dim relativePath = fullpath.Correct_Path_Separator.StripPrefix(prefix)
@@ -1545,7 +1616,7 @@ Public Class Editor_Form
                         ' el `Close()` entra un WM_PAINT y el control dibuja contra shapedata ya liberada
                         ' (`RelatedNifShape`/`RelatedMaterial` en Nothing). El propio `EditorControl_Closing`
                         ' apaga `AllowMask`/`Enabled` ANTES de limpiar, y `RememberLoadedShapeDataSlot` se
-                        ' niega a evictar un sliderset `PinnedForPreview` justo porque sus VBOs dependen de
+                        ' niega a evictar un sliderset en pantalla justo porque sus VBOs dependen de
                         ' que la shapedata siga viva. Este camino la descargaba a mano, salteando esa red.
                         ' ⛔ `BeginTeardown()`, NO `Enabled = False` NI `AllowMask` (copiando lo que hace
                         ' `EditorControl_Closing` no alcanza): `OnPaint` (Render.vb) está gateado por
@@ -1649,7 +1720,7 @@ Public Class Editor_Form
             ' Las normales/tangentes recalculadas son para el BUILD, no para el editor: el editor guarda
             ' el proyecto, pero las N/T/B del NIF quedan COMO ESTABAN. (Alcance de lo que verifique: N/T/B.
             ' No estoy afirmando nada del resto de la geometria que escribe Save_As_Manolo.)
-            ' `RecalcTBN`, llamado desde `PropertyGrid1_PropertyValueChanged`, recalcula la copia de
+            ' La recarga del editor (`Process_render_Changes`, con «Recalculate normals» puesto) recalcula la copia de
             ' RENDER —los arrays del `SkinnedGeometry`— y ahi se queda; el unico write-back al NIF es
             ' `InjectNormalsToTrishape`, y sus llamadores legitimos son
             ' `SkinningHelper.InjectToTrishape`, `BuildingForm` y `MorphingHelper`: TODOS del
@@ -1751,7 +1822,6 @@ Public Class Editor_Form
     Private Function Revisa_Material() As Boolean
         ' Define material
         Dim prefix = MaterialsPrefix
-        Dim TestChanges As New FO4UnifiedMaterial_Class
         For Each shap In Selected_Slider.Shapes
             ' ⛔ Sin BSShaderProperty no hay material que revisar ni que escribir: mas abajo se
             ' desreferencia RelatedNifShader, y SetRelatedMaterial TIRA sobre una shape sin shader.
@@ -1762,8 +1832,16 @@ Public Class Editor_Form
                 Continue For
             End If
             If IsNothing(shap.RelatedMaterial) Then Continue For
+            ' ONE NEW material per shape: the material this shape's file (or its NIF block) gives, and nothing of the shape before it.
+            ' pre-S7 (7-dic): it was one instance for the whole loop, and a fill kept state of the previous shape's (Skyrim SE: a lighting
+            ' block's glossiness into an effect shape) - the false "Must save materials modification" that blocked the save
+            ' (WmMismaEscenaGate --ola7g --sse [c1 particles save]). The library's fill is clean on reuse too (LimpiarEstadoDelShader).
+            Dim TestChanges As New FO4UnifiedMaterial_Class
             Dim orig = FO4UnifiedMaterial_Class.CorrectMaterialPath(shap.RelatedMaterial.path).StripPrefix(prefix)
-            Select Case Path.GetExtension(orig).ToLower
+            ' E4 (23-dic): un archivo que no esta se lee del bloque, como en la carga (GetRelatedMaterial). El nombre queda en el NIF.
+            Dim ext = Path.GetExtension(orig).ToLower
+            If ext <> "" AndAlso Not MaterialResolver.IsMaterialFileResolvable(prefix + orig) AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-missing-file-empty") Then ext = ""
+            Select Case ext
                 Case ".bgem"
                     TestChanges.Deserialize(prefix + orig, GetType(BGEM), shap.RelatedNifShape, Selected_Slider.NIFContent)
                 Case ".bgsm"
@@ -1781,8 +1859,22 @@ Public Class Editor_Form
                             Throw New Exception
                     End Select
             End Select
+#If DEBUG Then
+            ' WmMismaEscenaGate --ola7g [c1 particles save blocks]: the live material compared with a copy of itself (a check that can never
+            ' ask to save) must die there - a real unsaved change of the material has to keep blocking the save.
+            If WM_RenderExtensions.GateMutantOn("wm-revisa-compares-live") Then TestChanges = shap.RelatedMaterial.material.Clone()
+#End If
             If shap.RelatedMaterial.material.AreEqualToMaterialFile(TestChanges) Then
                 'Simplemente cambie el material (el shader type no cuenta: vive en el NIF, no en el archivo)
+            ElseIf Not shap.RelatedMaterial.material.IsMaterialFileDirty() AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-reread-blocks-save") AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-type-as-before") Then
+                ' E3, E5 (23-dic): sin ediciones sin guardar no hay nada que pedir: lo que cambio es de donde se lee (el bloque, o el archivo que
+                ' otra shape guardo). La shape toma lo releido. CastShadows de un .bgem no esta en el archivo ni cuenta como edicion sin guardar: es el de la shape.
+                If TestChanges.IsBGEM() AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-cast-shadows-dropped") Then TestChanges.CastShadows = shap.RelatedMaterial.material.CastShadows
+                shap.RelatedMaterial.material = TestChanges
+                If shap Is Selected_Shape Then
+                    Selected_Material = TestChanges
+                    PropertyGrid1.SelectedObject = Selected_Material
+                End If
             Else
                 ' Diagnóstico (no-op salvo Logger.Enabled): el material vivo difiere del reconstruido
                 ' (disco=Deserialize / embedded=Create_From_Shader). Loguea QUÉ propiedad difiere —
@@ -1883,8 +1975,8 @@ Public Class Editor_Form
 
     ''' <summary>The configuration of EditPreviewControl, ONCE, right after InitializeComponent (the constructor), before Lee_Edit
     ''' fills the form (Lee_Edit renders nothing through it: the form is not shown yet, see the field). Docked into Panel1 (so the
-    ''' form's own disposal reaches it too), the edit intent, the app's settings it reads, the mask brush and the floor. The floor's
-    ''' geometry is built by its first draw, with the context current (FloorRenderer.Render: Rebuild while not Initialized): the
+    ''' form's own disposal reaches it too), the edit intent, the app's settings it reads and the mask brush. The floor reads the config
+    ''' itself (FloorRenderer's facades); its geometry is built by its first draw, with the context current (FloorRenderer.Render: Rebuild while not Initialized): the
     ''' constructor has no GL context.</summary>
     Private Sub ConfigurarPreview()
         EditPreviewControl.Dock = DockStyle.Fill
@@ -1898,10 +1990,12 @@ Public Class Editor_Form
 #End If
         EditPreviewControl.AllowMask = True
         NumericMaskRadius.Value = EditPreviewControl.BrushRadiusPx
-        EditPreviewControl.Model.Floor.Enabled = Config_App.Current.Settings_RenderGrid.Enabled
-        EditPreviewControl.Model.Floor.Color = Config_App.Current.RenderGridColor
-        EditPreviewControl.Model.Floor.Size = Config_App.Current.Settings_RenderGrid.Size
-        EditPreviewControl.Model.Floor.StepSize = Config_App.Current.Settings_RenderGrid.StepSize
+        ' (the floor is not copied: FloorRenderer reads it from the config every time; plan pre-S7+S7, PISO)
+        ' raised on the thread that loads the geometry: the label is the form's
+        AddHandler EditPreviewControl.GeometriaCargada, Sub(s, e)
+                                                            If IsDisposed OrElse Not IsHandleCreated Then Return
+                                                            BeginInvoke(Sub() MuestraDesplazamientoDelEsqueleto())
+                                                        End Sub
         AddHandler EditPreviewControl.FloorToggled, Sub(s, enabled)
                                                         CheckBoxRenderFloor.Checked = enabled
                                                     End Sub
@@ -2015,6 +2109,7 @@ Public Class Editor_Form
 
     Private Sub ButtonMatCancel_Click(sender As Object, e As EventArgs) Handles ButtonMatCancel.Click
         If ComboBoxMaterials.SelectedIndex = -1 Then Exit Sub
+        If Not WM_RenderExtensions.GateMutantOn("ed10-type-not-restored") Then Selected_Slider.NIFContent.ReponerTipo(_bloquesAnotados)
         Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
     End Sub
 
@@ -2085,6 +2180,8 @@ Public Class Editor_Form
     ''' AddOrUpdate ademas apila la entrada empaquetada debajo y purga el cache de bytes de la clave.</para></summary>
     Private Sub Registra_Y_Relee_Material_Suelto(key As String, absPath As String)
         Dim prefix = MaterialsPrefix
+        MaterialesGuardados.Add(key)
+        AnotarBloques()   ' lo editado quedo guardado: es lo que un Cancel posterior repone
         FilesDictionary_class.AddOrUpdateDictionaryEntry(key, New FilesDictionary_class.File_Location With {
             .BA2File = "",
             .Index = -1,

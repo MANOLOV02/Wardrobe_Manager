@@ -826,8 +826,8 @@ Public Class Config_Form
         Check_Folders()
     End Sub
 
-    ''' <summary>⛔ LA ÚNICA SEDE de «cuál es el esqueleto por defecto»: el que trae BodySlide, junto a
-    ''' su exe, distinto por juego. Lo usan los DOS caminos — el auto-detector que corre al elegir el
+    ''' <summary>⛔ LA ÚNICA SEDE de «cuál es el esqueleto por defecto»: el ESQUELETO DEL JUEGO, leído de su Data o de sus BA2/BSA
+    ''' (pre-S7 paso 14c, decisión del usuario del 16-dic; antes, el que trae BodySlide), distinto por juego. Lo usan los DOS caminos — el auto-detector que corre al elegir el
     ''' <c>.exe</c> del juego y el botón «Auto» de esta fila —, y por eso está acá una sola vez: son la
     ''' misma respuesta y no pueden divergir.</summary>
     Private Function RutaDelEsqueletoPorDefecto() As String
@@ -842,16 +842,15 @@ Public Class Config_Form
         Return SkeletonInstance.PieceViewSkeletonPath(exeDelJuego, juego)
     End Function
 
-    ''' <summary>«Auto» de la fila del esqueleto: vuelve al que trae BodySlide, que es el valor por
-    ''' defecto de la app y vive FUERA de <c>Data</c> — o sea lo único que el picker del diccionario no
-    ''' puede ofrecer. Es el mismo par (Auto + Browse) que esta misma pantalla ya usa para
+    ''' <summary>«Auto» de la fila del esqueleto: vuelve al valor por defecto de la app, el esqueleto del juego
+    ''' (<see cref="EsqueletoPorDefecto"/>; pre-S7 paso 14c: antes, el que trae BodySlide). Es el mismo par (Auto + Browse) que esta misma pantalla ya usa para
     ''' <c>Plugins.txt</c>: no es una forma nueva, es la de al lado.
     ''' <para>Antes de esto, volver al default sólo pasaba como EFECTO COLATERAL de re-elegir el
     ''' <c>.exe</c> del juego, y sólo si el chequeo del esqueleto daba que faltaba.</para></summary>
     Private Sub ButtonAutoSkeleton_Click(sender As Object, e As EventArgs) Handles ButtonAutoSkeleton.Click
         If String.IsNullOrWhiteSpace(TextBox1.Text) Then
-            MessageBox.Show(Me, "Set the game executable first: the default skeleton lives next to BodySlide, " &
-                                "inside the game folder.", "Skeleton",
+            MessageBox.Show(Me, "Set the game executable first: the default skeleton is the game's own, " &
+                                "read from its Data folder.", "Skeleton",
                             MessageBoxButtons.OK, MessageBoxIcon.Information)
             Return
         End If

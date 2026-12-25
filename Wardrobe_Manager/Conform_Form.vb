@@ -139,16 +139,12 @@ Public Class Conform_Form
                         Throw New InvalidOperationException("Target shape has no NIF data.")
                     End If
 
-                    ' ⛔ RECONCILIAR EL ESPACIO ANTES DE PROYECTAR. Mismo defecto que tenía el merge, por
-                    ' otra puerta: `ComputeConform` tira rayos desde el target hacia la superficie del
-                    ' source usando las coordenadas TAL CUAL. Si los dos espacios difieren, la superficie
-                    ' está 120 u más allá del radio de búsqueda, el rayo no encuentra nada y la función
-                    ' devuelve **0 deltas EN SILENCIO** — no falla, no avisa, simplemente no conforma.
-                    ' MEDIDO sobre los pares ordenados del corpus: FO4 120.460 pares, 29.812 con espacios
-                    ' distintos; hoy 18.738 tienen 0 deltas GARANTIZADOS por separación > 10 u, y con esto
-                    ' bajan a 14.408 ⇒ **5.596 pares rescatados en 187 sliderSets**. SSE: 36 en 14.
-                    ' Cambia los .osd de esos sliderSets — que es el punto: hoy salen vacíos.
-                    EspacioDeShape.ReconciliarSiDifieren(targetShape, sourceShape, sliderSet)
+                    ' pre-S7 paso 14 (decisions of the user of 16-dic: the reference is the game): ComputeConform casts rays from the target
+                    ' to the source's surface, so both are compared WHERE THE GAME DRAWS THEM - each vertex by its own shape's palettes
+                    ' (EspacioDeShape.PosicionesDibujadas), the source's deltas too - and the deltas found go back to the target's coordinates
+                    ' vertex by vertex (DeltaDesdeElDibujo). No shape is modified.
+                    Dim espacios = EspacioDeShape.EspaciosDibujados({targetShape, sourceShape}, sliderSet)
+                    Dim espT = espacios(targetShape), espS = espacios(sourceShape)
 
                     ' Polymorphic via adapter (works for BSTriShape and NiTriShape families).
                     Dim srcGeom = sourceShape.IR_Geometry
@@ -156,9 +152,10 @@ Public Class Conform_Form
                     If srcPosRaw Is Nothing OrElse srcPosRaw.Count = 0 Then
                         Throw New InvalidOperationException("Source shape has no vertex positions.")
                     End If
+                    Dim srcDib = EspacioDeShape.PosicionesDibujadas(espS, srcPosRaw)
                     Dim srcPos(srcPosRaw.Count - 1) As Vector3
                     For i = 0 To srcPosRaw.Count - 1
-                        srcPos(i) = New Vector3(srcPosRaw(i).X, srcPosRaw(i).Y, srcPosRaw(i).Z)
+                        srcPos(i) = New Vector3(srcDib(i).X, srcDib(i).Y, srcDib(i).Z)
                     Next
 
                     Dim sourceTris = srcGeom.GetTriangles()
@@ -171,9 +168,10 @@ Public Class Conform_Form
                     If tgtPosRaw Is Nothing OrElse tgtPosRaw.Count = 0 Then
                         Throw New InvalidOperationException("Target shape has no vertex positions.")
                     End If
+                    Dim tgtDib = EspacioDeShape.PosicionesDibujadas(espT, tgtPosRaw)
                     Dim tgtPos(tgtPosRaw.Count - 1) As Vector3
                     For i = 0 To tgtPosRaw.Count - 1
-                        tgtPos(i) = New Vector3(tgtPosRaw(i).X, tgtPosRaw(i).Y, tgtPosRaw(i).Z)
+                        tgtPos(i) = New Vector3(tgtDib(i).X, tgtDib(i).Y, tgtDib(i).Z)
                     Next
 
                     ' Build per-slider delta dictionaries from source OSD
@@ -197,7 +195,8 @@ Public Class Conform_Form
 
                         Dim deltaDict As New Dictionary(Of Integer, Vector3)(block.DataDiff.Count)
                         For Each diff In block.DataDiff
-                            deltaDict(diff.Index) = New Vector3(diff.X, diff.Y, diff.Z)
+                            Dim dd = EspacioDeShape.DeltaHaciaElDibujo(espS, diff.Index, New System.Numerics.Vector3(diff.X, diff.Y, diff.Z))
+                            deltaDict(diff.Index) = New Vector3(dd.X, dd.Y, dd.Z)
                         Next
                         sliderDeltaList.Add((sliderName, deltaDict))
                     Next
@@ -208,7 +207,15 @@ Public Class Conform_Form
 
                     ' WM-013: pass the source geometry instance as the BVH cache key so a re-run that
                     ' only changed axis/radius reuses the BVH instead of rebuilding it.
-                    Return ConformHelper.ComputeConform(srcPos, sourceTris, sliderDeltaList, tgtPos, settings, progress, token, sourceCacheKey:=srcGeom)
+                    Dim resultados = ConformHelper.ComputeConform(srcPos, sourceTris, sliderDeltaList, tgtPos, settings, progress, token, sourceCacheKey:=ClaveDelBvh(srcGeom))
+                    ' the deltas found in the drawn space, to the target's coordinates
+                    For Each res In resultados
+                        For Each d In res.Deltas
+                            Dim q = EspacioDeShape.DeltaDesdeElDibujo(espT, d.Index, New System.Numerics.Vector3(d.X, d.Y, d.Z))
+                            d.X = q.X : d.Y = q.Y : d.Z = q.Z
+                        Next
+                    Next
+                    Return resultados
                 End Function)
 
             Dim totalDeltas = _results.Sum(Function(r) r.Deltas.Count)
@@ -240,6 +247,22 @@ Public Class Conform_Form
             runCts.Dispose()
         End Try
     End Sub
+
+    ' pre-S7 paso 14: the source BVH is built over the DRAWN positions, which depend on the source geometry and on the rig the palettes are
+    ' taken from (EspacioDeShape.EspaciosDibujados): the cache key (WM-013) is one object per (geometry, loaded skeleton), so a rig change
+    ' rebuilds it.
+    Private Shared ReadOnly _claveBvh As New System.Runtime.CompilerServices.ConditionalWeakTable(Of Object, Tuple(Of Object, Object))
+
+    Private Shared Function ClaveDelBvh(geom As Object) As Object
+        Dim rig As Object = If(FO4_Base_Library.SkeletonInstance.Default.HasSkeleton, CObj(FO4_Base_Library.SkeletonInstance.Default.Skeleton), Nothing)
+        SyncLock _claveBvh
+            Dim t As Tuple(Of Object, Object) = Nothing
+            If _claveBvh.TryGetValue(geom, t) AndAlso ReferenceEquals(t.Item1, rig) Then Return t.Item2
+            Dim k As New Object()
+            _claveBvh.AddOrUpdate(geom, Tuple.Create(rig, k))
+            Return k
+        End SyncLock
+    End Function
 
     Private Sub SetControlsEnabled(enabled As Boolean)
         btnClose.Enabled = enabled

@@ -1,4 +1,4 @@
-Imports NiflySharp
+﻿Imports NiflySharp
 
 ''' <summary>
 ''' Lo que comparten Split y Clone cuando dan de alta una shape NUEVA en el proyecto a partir de otra: el material
@@ -11,6 +11,18 @@ Imports NiflySharp
 Friend NotInheritable Class ShapeDuplicacionNucleo
 
     Private Sub New()
+    End Sub
+
+    ''' <summary>Everything Split, Merge and Clone change in the NIF and its materials goes through here, before they touch the sliders or the
+    ''' project and after they read all they need from them: if it fails, the NIF goes back to what it was, nothing else had changed, and the user
+    ''' reads what happened.</summary>
+    Friend Shared Sub CambiarNif(sliderSet As SliderSet_Class, que As String, cambio As Action)
+        Try
+            sliderSet.NIFContent.ConReversion(cambio)
+        Catch ex As Exception
+            sliderSet.InvalidateAllLookupCaches()
+            Throw New InvalidOperationException($"This project's NIF could not be changed to {que} the shapes. Nothing was changed." & vbCrLf & vbCrLf & $"Details: {ex.Message}", ex)
+        End Try
     End Sub
 
     ''' <summary>Alta del material del nuevo en <c>BaseMaterials</c>: wrapper propio Y material propio

@@ -27,26 +27,25 @@ Public NotInheritable Class ShapeCloneHelper
     Public Shared Function Clone(shape As Shape_class, sliderSet As SliderSet_Class, nombreNuevo As String) As (Nueva As Shape_class, AnimacionAjena As Integer)
         Dim origNif As INiShape = shape.RelatedNifShape
         If origNif Is Nothing Then Throw New InvalidOperationException("Shape has no NIF data.")
-        ' Clon del bloque + animacion, con reversion si falla: sede unica en la libreria (la comparte Split).
-        Dim r = sliderSet.NIFContent.ClonarShapeConAnimacion(origNif, nombreNuevo)
+        ' Lo que se lee del proyecto, antes de tocar el NIF: si algo ahi falla, no cambio nada.
+        Dim morphs = sliderSet.Sliders.Select(
+            Function(sl) (Slider:=sl, Diffs:=ShapeDuplicacionNucleo.CopiarDiffs(ShapeDuplicacionNucleo.DatosDeLaShape(sl, shape).Diffs.SelectMany(Function(d) d).SelectMany(Function(b) b)))).ToList()
 
-        ShapeDuplicacionNucleo.RegistrarMaterial(sliderSet, origNif.Name.String, nombreNuevo)
+        ' Clon del bloque + animacion (sede unica en la libreria: la comparte Split) y su material, con vuelta atras si falla.
+        Dim ajenos = 0
+        ShapeDuplicacionNucleo.CambiarNif(sliderSet, "clone",
+            Sub()
+                ajenos = sliderSet.NIFContent.ClonarShapeConAnimacion(origNif, nombreNuevo).Ajenos
+                ShapeDuplicacionNucleo.RegistrarMaterial(sliderSet, origNif.Name.String, nombreNuevo)
+            End Sub)
+
         Dim nueva = ShapeDuplicacionNucleo.AgregarShapeAlProyecto(shape, sliderSet, nombreNuevo, heredarDataFolder:=False)
-
-        For Each slider In sliderSet.Sliders
-            Dim fuente = ShapeDuplicacionNucleo.DatosDeLaShape(slider, shape)
-            If fuente.Datos.Count = 0 Then Continue For
-            Dim todos As New List(Of OSD_DataDiff_Class)()
-            For Each porDato In fuente.Diffs
-                For Each lista In porDato
-                    todos.AddRange(lista)
-                Next
-            Next
-            ShapeDuplicacionNucleo.EscribirMorphsDelNuevo(sliderSet, slider, nombreNuevo, ShapeDuplicacionNucleo.CopiarDiffs(todos))
+        For Each m In morphs
+            ShapeDuplicacionNucleo.EscribirMorphsDelNuevo(sliderSet, m.Slider, nombreNuevo, m.Diffs)
         Next
 
         sliderSet.InvalidateAllLookupCaches()
-        Return (nueva, r.Ajenos)
+        Return (nueva, ajenos)
     End Function
 
 End Class

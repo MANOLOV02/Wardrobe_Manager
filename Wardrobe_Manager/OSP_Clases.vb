@@ -2196,7 +2196,9 @@ Public Class OSP_Project_Class
     Public Property LastLoadIssues As New List(Of ProjectLoadIssue)
     Public xml As New XmlDocument
     Private Shared ReadOnly LoadedShapeDataSlots As New List(Of SliderSet_Class)
-    Private Shared ReadOnly LoadedShapeDataSlotsSync As New Object()
+    ''' <summary>The lock of the loaded projects' list: the memory limit chooses a project and unloads it under it, and a view that starts
+    ''' drawing one says so under it (WM_RenderExtensions.KeepShown).</summary>
+    Friend Shared ReadOnly LoadedShapeDataSlotsSync As New Object()
 
     Public Shared Sub ForgetLoadedShapeDataSlot(slider As SliderSet_Class)
         If IsNothing(slider) Then Exit Sub
@@ -2207,34 +2209,38 @@ Public Class OSP_Project_Class
     End Sub
     Public Shared Property Default_Memory As Integer = 3
     Public Shared Property Default_Memory_Pause As Boolean = False
-    ''' <summary>
-    ''' The sliderset currently shown in the preview. Set by the preview control before
-    ''' rendering so the LRU never evicts it even when other slidersets are loaded.
-    ''' </summary>
-    Public Shared Property PinnedForPreview As SliderSet_Class = Nothing
+    ''' <summary><paramref name="slider"/> is the last one loaded, and the oldest ones over Default_Memory are unloaded. One a preview draws
+    ''' (WM_RenderExtensions.ShownInAPreview: its meshes read its NIF) is neither unloaded nor counted; it keeps its place in the list, so
+    ''' once off the screen it is like any other. Any thread.</summary>
     Public Shared Sub RememberLoadedShapeDataSlot(slider As SliderSet_Class)
         If IsNothing(slider) Then Exit Sub
-
-        Dim evicted As SliderSet_Class
 
         SyncLock LoadedShapeDataSlotsSync
             LoadedShapeDataSlots.Remove(slider)
             LoadedShapeDataSlots.Add(slider)
             If Not Default_Memory_Pause Then
-                While LoadedShapeDataSlots.Count > Default_Memory
-                    evicted = LoadedShapeDataSlots(0)
-                    LoadedShapeDataSlots.RemoveAt(0)
-                    ' Never evict the sliderset currently shown in the preview —
-                    ' its VBOs depend on shapedata being live (RelatedNifShape, materials).
-                    If Not IsNothing(evicted) AndAlso
-                       Not Object.ReferenceEquals(evicted, slider) AndAlso
-                       Not Object.ReferenceEquals(evicted, PinnedForPreview) Then
-                        evicted.UnloadShapeData(False)
-                    End If
-                End While
+                Dim offScreen = LoadedShapeDataSlots.Where(Function(x) Not WM_RenderExtensions.ShownInAPreview(x)).ToList()
+                For Each evicted In offScreen.Take(offScreen.Count - Default_Memory).Where(Function(x) x IsNot slider)
+                    LoadedShapeDataSlots.Remove(evicted)
+                    evicted.UnloadShapeData(False)
+                Next
             End If
         End SyncLock
 
+    End Sub
+
+    ''' <summary>E8 (23-dic): descarga los proyectos cargados, salvo <paramref name="menos"/>, con alguna shape cuyo material es uno de
+    ''' <paramref name="materiales"/> (claves del diccionario) recien escrito: tienen el material viejo en memoria y se releen al pedirlos. Una vista que
+    ''' muestra uno suelta su escena (UnloadShapeData).</summary>
+    Public Shared Sub DescargarLosQueUsan(materiales As ICollection(Of String), menos As SliderSet_Class)
+        Dim cargados As List(Of SliderSet_Class)
+        SyncLock LoadedShapeDataSlotsSync
+            cargados = LoadedShapeDataSlots.Where(Function(x) x IsNot menos).ToList()
+        End SyncLock
+        For Each p In cargados
+            Dim nif = p.NIFContent
+            If nif.GetShapes().Any(Function(s) materiales.Contains(MaterialsPrefix & nif.NifMaterialPath(s))) Then p.UnloadShapeData(False)
+        Next
     End Sub
 
     Private YaEstan As New List(Of SliderSet_Class)
@@ -2431,6 +2437,7 @@ Public Class OSP_Project_Class
     End Function
 
     Public Sub RemoveProject(ByRef Target As SliderSet_Class)
+        WM_RenderExtensions.ReleaseViewsOf(Target)
         Target.NIFContent.Clear()
         Target.Remove_DataShapeFiles()
         Me.xml.DocumentElement.RemoveChild(Target.Nodo)
@@ -2517,7 +2524,8 @@ Public Class OSP_Project_Class
 
                 Sliderset_Target.LastShapeDataAccessUtc = Date.UtcNow
                 RememberLoadedShapeDataSlot(Sliderset_Target)
-                Return True
+                ' a load of another thread may have evicted it between the check above and the line above: then it is loaded again below
+                If Sliderset_Target.ShapeDataLoaded Then Return True
             End If
 
             If Sliderset_Target.Unreadable_NIF AndAlso
@@ -2527,6 +2535,9 @@ Public Class OSP_Project_Class
 
             If Sliderset_Target.ShapeDataLoaded Then
                 Sliderset_Target.UnloadShapeData(False)
+            ElseIf Not WM_RenderExtensions.GateMutantOn("wm-merge-over-drawn") Then
+                ' not loaded and still drawn: a save marks it so without emptying it (Save_Shapedatas), and the load below rewrites that same NIF
+                WM_RenderExtensions.ReleaseViewsOf(Sliderset_Target)
             End If
 
             Sliderset_Target.Unreadable_NIF = False
@@ -2871,6 +2882,8 @@ Public Class OSP_Project_Class
         ' borde, nunca un undo por item: ver `SliderSet_Class.TomarInstantanea` para el costo medido y para
         ' por que el NIF no entra en la instantanea.
         Dim instantaneaMadre = Sliderset_Madre.TomarInstantanea()
+        ' the views that draw the destination drop their meshes first: the merge adds the source's blocks to the NIF they read
+        If Not WM_RenderExtensions.GateMutantOn("wm-merge-over-drawn") Then WM_RenderExtensions.ReleaseViewsOf(Sliderset_Madre)
         Dim mergeConfirmado As Boolean = False
         ' ⛔ EL CUERPO ENTERO VA ADENTRO DEL Try. No se re-indentó a propósito: el diff tiene que dejar ver
         ' que lo único que cambió es la puerta, no 150 líneas movidas.
@@ -3631,6 +3644,7 @@ Public Class SliderSet_Class
     End Sub
 
     Public Sub UnloadShapeData(Optional clearFileSignatures As Boolean = False)
+        WM_RenderExtensions.ReleaseViewsOf(Me)
         OSP_Project_Class.ForgetLoadedShapeDataSlot(Me)
         InvalidateShapeDataLookupCache()
 
@@ -4191,6 +4205,7 @@ Public Class SliderSet_Class
     Friend Sub RestaurarDesde(inst As InstantaneaDeMerge)
         If inst Is Nothing Then Return
         Try
+            WM_RenderExtensions.ReleaseViewsOf(Me)
             Dim padre = Nodo.ParentNode
             If padre IsNot Nothing AndAlso inst.NodoPrevio IsNot Nothing Then
                 padre.ReplaceChild(inst.NodoPrevio, Nodo)
@@ -4258,7 +4273,8 @@ Public Class SliderSet_Class
     '''     tacones" en vez de volver a caer en la autodetección en cada carga.
     '''  2) DETECCIÓN (import de lo que trajo el mod) — game-gated, y NUNCA lee artefactos de
     '''     SALIDA de WM: ese bucle salida→entrada era el que resucitaba un 0 recién grabado.</summary>
-    Public Sub ReadhighHeel()
+    ''' <param name="nif">The NIF to detect from; Nothing = the project's own (NIFContent).</param>
+    Public Sub ReadhighHeel(Optional nif As Nifcontent_Class_Manolo = Nothing)
         Dim authored As Double
         If HighHeels.TryReadHeightFile(HighHeelSidecarPath, authored) Then
             HighHeelHeight = authored
@@ -4273,12 +4289,12 @@ Public Class SliderSet_Class
         End If
 
         HighHeelAuthored = False
-        HighHeelHeight = DetectHighHeel()
+        HighHeelHeight = DetectHighHeel(If(nif, NIFContent))
     End Sub
     ''' <summary>Import automático desde lo que trajo el mod. FO4: el registro del plugin HHS
     ''' (config del juego). SSE: el HH_OFFSET del NIF FUENTE. En ningún caso el NIF ni el .txt de
     ''' SALIDA, que son artefactos que escribe WM.</summary>
-    Private Function DetectHighHeel() As Double
+    Private Function DetectHighHeel(nif As Nifcontent_Class_Manolo) As Double
         Select Case Config_App.Current.Game
             Case Config_App.Game_Enum.Fallout4
                 Dim v As Double = DetectHighHeelFromHHSRegistry()
@@ -4292,7 +4308,7 @@ Public Class SliderSet_Class
                 HighHeels.TryReadHeightFile(Me.OutputFullPathBase & ".txt", v)
                 Return v
             Case Config_App.Game_Enum.Skyrim
-                Return DetectHighHeelFromNif()
+                Return DetectHighHeelFromNif(nif)
         End Select
         Return 0
     End Function
@@ -4309,8 +4325,8 @@ Public Class SliderSet_Class
     ''' del nodo "NPC". El máximo viejo mentía cuando un NIF traía dos HH_OFFSET distintos e
     ''' ignoraba el de la RAÍZ (sólo miraba shapes). Y `Dim maxhh = 0` inferÍa INTEGER — el proyecto
     ''' no fija OptionStrict/OptionInfer — así que un 3,7 del mod se leía 3 y se re-horneaba como 4.</summary>
-    Private Function DetectHighHeelFromNif() As Double
-        Return HighHeels.HhOffsetOf(Me.NIFContent)
+    Private Shared Function DetectHighHeelFromNif(nif As Nifcontent_Class_Manolo) As Double
+        Return HighHeels.HhOffsetOf(nif)
     End Function
     ''' <summary>
     ''' ¿Este sliderSet se construye en DOS pesos (<c>_0</c>/<c>_1</c>) o en uno solo?
@@ -4476,7 +4492,7 @@ Public Class SliderSet_Class
                 FilesDictionary_class.AddOrUpdateDictionaryEntry(rel, New FilesDictionary_class.File_Location With {
                     .BA2File = "", .Index = -1, .FullPath = rel, .FileDate = Date.Now})
             Else
-                FilesDictionary_class.RemoveDictionaryEntry(rel)
+                FilesDictionary_class.RemoveLooseEntry(rel)
             End If
         Catch
         End Try
@@ -5068,8 +5084,8 @@ Public Class SliderSet_Class
             ' El .txt de tacones es FO4: en SSE el HH viaja dentro del NIF, que se borra abajo.
             If Config_App.Current.Game = Config_App.Game_Enum.Fallout4 AndAlso IO.File.Exists(Built_htt) Then IO.File.Delete(Built_htt)
             If IO.File.Exists(Built_Tri) Then IO.File.Delete(Built_Tri)
-            FilesDictionary_class.RemoveDictionaryEntry(IO.Path.GetRelativePath(Directorios.Fallout4data, Built_htt).Correct_Path_Separator)
-            FilesDictionary_class.RemoveDictionaryEntry(IO.Path.GetRelativePath(Directorios.Fallout4data, Built_Tri).Correct_Path_Separator)
+            FilesDictionary_class.RemoveLooseEntry(IO.Path.GetRelativePath(Directorios.Fallout4data, Built_htt).Correct_Path_Separator)
+            FilesDictionary_class.RemoveLooseEntry(IO.Path.GetRelativePath(Directorios.Fallout4data, Built_Tri).Correct_Path_Separator)
             ' ⛔ La derivación de los NIF de salida sale de UN solo lugar (ver BuildingForm.NifsEscritos):
             ' era la CUARTA copia de la misma expresión, junto con el escritor y los dos barridos.
             For Each fil In BuildingForm.NifsEscritos(Me.OutputFullPathBase, Multisize())
@@ -5078,7 +5094,7 @@ Public Class SliderSet_Class
             If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
                 Dim Built_Xml = Me.OutputFullPathBase & ".xml"
                 If IO.File.Exists(Built_Xml) Then IO.File.Delete(Built_Xml)
-                FilesDictionary_class.RemoveDictionaryEntry(IO.Path.GetRelativePath(Directorios.Fallout4data, Built_Xml).Correct_Path_Separator)
+                FilesDictionary_class.RemoveLooseEntry(IO.Path.GetRelativePath(Directorios.Fallout4data, Built_Xml).Correct_Path_Separator)
             End If
         End If
 
@@ -5099,18 +5115,30 @@ Public Class SliderSet_Class
 
 
     Public Sub RemoveShape(Shape As Shape_class)
+        If Not IsNothing(Shape.RelatedNifShape) Then QuitarDelNif(Shape.RelatedNifShape)
+        QuitarDelProyecto(Shape)
+    End Sub
+
+    ''' <summary>La mitad del NIF de <see cref="RemoveShape"/>: el bloque de la shape, con su clausura y su animacion, y su material. Recibe el
+    ''' bloque: buscarlo por el nombre no distingue mayusculas (Shape_class.RelatedNifShape), y con el suyo ya borrado daba el de otra pieza.</summary>
+    Friend Sub QuitarDelNif(enNif As NiflySharp.INiShape)
         ' La entrada de BaseMaterials se va ANTES que el bloque, con la MISMA clave que el lector
         ' (Shape_class.RelatedMaterial: RelatedNifShape.Name.String, case-sensitive). Si quedaba, una shape nueva con
         ' ese nombre (Clone/Split la vuelven a proponer) heredaba el material de la borrada.
-        If Not IsNothing(Shape.RelatedNifShape) Then NIFContent.BaseMaterials.Remove(Shape.RelatedNifShape.Name.String)
-        If Not IsNothing(Shape.RelatedNifShape) Then NIFContent.RemoveShape_Manolo(Shape.RelatedNifShape)
+        NIFContent.BaseMaterials.Remove(enNif.Name.String)
+        NIFContent.RemoveShape_Manolo(enNif)
+    End Sub
+
+    ''' <summary>La mitad del proyecto de <see cref="RemoveShape"/>: los datos de slider de la shape, sus bloques OSD locales, sus nodos del .osp
+    ''' y ella. No toca el NIF.</summary>
+    Friend Sub QuitarDelProyecto(Shape As Shape_class)
         For Each slid In Sliders
             For Each dat In slid.Datas.ToList
                 If dat.RelatedShape Is Shape Then
                     For Each block In dat.RelatedLocalOSDBlocks.ToList
                         OSDContent_Local.Blocks.Remove(block)
                     Next
-                    slid.Nodo.RemoveChild(dat.Nodo)
+                    dat.Nodo.ParentNode.RemoveChild(dat.Nodo)   ' no siempre es slid.Nodo: el de un <Slider> repetido (FusionaSlidersHomonimos) sigue en el suyo
                     slid.Datas.Remove(dat)
                 End If
             Next
@@ -5444,10 +5472,13 @@ Public Class Shape_class
     ''' entrar al plan, o el mod construido queda apuntando al material de la BA2 vanilla.</summary>
     Public ReadOnly Property IR_IsHelperShape As Boolean Implements IRenderableShape.IsHelperShape
         Get
-            If IsNothing(RelatedNifShape) Then Return False
-            If IsNothing(RelatedNifShader) Then Return True
-            Dim avo = TryCast(RelatedNifShape, NiAVObject)
-            Return avo IsNot Nothing AndAlso (avo.Flags_ui And 1UI) <> 0UI
+            Return NifSceneVisibility.HelperParaElMotor(Me)
+        End Get
+    End Property
+    ''' <summary>Ver <see cref="IRenderableShape.IsHiddenInFile"/>: lo que editan «Convert to renderable» y «Make helper».</summary>
+    Public ReadOnly Property IR_IsHiddenInFile As Boolean Implements IRenderableShape.IsHiddenInFile
+        Get
+            Return NifSceneVisibility.OcultaEnElArchivo(RelatedNifShape, RelatedNifShader)
         End Get
     End Property
     ' --- End IRenderableShape Implementation ---
@@ -5501,10 +5532,12 @@ Public Class Shape_class
         End Get
     End Property
 
+    ''' <summary>The engine's skin: the block's skin link (EngineSkinLaw.HasSkin, skin sin huesos 17-dec-2026) - not the vertex desc's
+    ''' Skinned bit, which only lays out the input.</summary>
     Public ReadOnly Property IsSkinned As Boolean Implements IRenderableShape.IsSkinned
         Get
             If IsNothing(RelatedNifShape) Then Return False
-            Return RelatedNifShape.IsSkinned
+            Return EngineSkinLaw.HasSkin(Me.ParentSliderSet.NIFContent, RelatedNifShape)
         End Get
     End Property
 
@@ -5561,46 +5594,24 @@ Public Class Shape_class
         Get
             If IsNothing(RelatedNifShape) Then Return Nothing
             If IsNothing(RelatedNifShape.SkinInstanceRef) OrElse RelatedNifShape.SkinInstanceRef.Index = -1 Then Return Nothing
-
-            Return TryCast(Me.ParentSliderSet.NIFContent.Blocks(RelatedNifShape.SkinInstanceRef.Index), INiSkin)
+            ' a link to no block of the file is no skin (EngineSkinLaw.HasSkin), not an exception
+            Return TryCast(Me.ParentSliderSet.NIFContent.GetBlock(RelatedNifShape.SkinInstanceRef), INiSkin)
         End Get
     End Property
 
+    ''' <summary>The bind of each bone as the file has it (EngineSkinLaw.BoneDataTransforms, the one reading of every host; a data link
+    ''' that names no block is no list, not an exception: skin sin huesos 17-dec-2026).</summary>
     Public ReadOnly Property RelatedBoneTransforms As List(Of Transform_Class)
         Get
-            If IsNothing(RelatedNifSkin) Then Return New List(Of Transform_Class)
-            Dim regreso As New List(Of Transform_Class)
-            Select Case RelatedNifSkin.GetType
-                Case GetType(BSSkin_Instance)
-                    Dim resu = Me.ParentSliderSet.NIFContent.Blocks(TryCast(RelatedNifSkin, BSSkin_Instance).Data.Index)
-                    Dim bl = TryCast(resu, BSSkin_BoneData).BoneList
-                    For Each bon In bl
-                        regreso.Add(New Transform_Class(bon))
-                    Next
-                Case GetType(BSDismemberSkinInstance)
-                    Dim resu = Me.ParentSliderSet.NIFContent.Blocks(TryCast(RelatedNifSkin, BSDismemberSkinInstance).Data.Index)
-                    Dim bl = TryCast(resu, NiSkinData).BoneList
-                    For Each bon In bl
-                        regreso.Add(New Transform_Class(bon))
-                    Next
-                Case GetType(NiSkinInstance)
-                    Dim resu = Me.ParentSliderSet.NIFContent.Blocks(TryCast(RelatedNifSkin, NiSkinInstance).Data.Index)
-                    Dim bl = TryCast(resu, NiSkinData).BoneList
-                    For Each bon In bl
-                        regreso.Add(New Transform_Class(bon))
-                    Next
-                Case Else
-                    Throw New Exception
-            End Select
-            Return regreso
+            Return EngineSkinLaw.BoneDataTransforms(Me.ParentSliderSet.NIFContent, RelatedNifSkin)
         End Get
     End Property
 
     Public ReadOnly Property RelatedBones As List(Of NiNode)
         Get
-            If IsNothing(RelatedNifSkin) Then Return New List(Of NiNode)
-            Return RelatedNifSkin.Bones.Indices.Select(Function(pf) CType(Me.ParentSliderSet.NIFContent.Blocks(pf), NiNode)).ToList
-            Return New List(Of NiNode)
+            ' skin sin huesos (17-dec-2026): the links that name a node (EngineSkinLaw.ResolvedBones, the one reading of every host); a link that
+            ' names none is not an exception: the render does not draw the shape and says why (EngineSkinLaw.BonesVerdictOf)
+            Return EngineSkinLaw.ResolvedBones(Me.ParentSliderSet.NIFContent, RelatedNifSkin)
         End Get
     End Property
     Public ReadOnly Property Related_Slider_data As IEnumerable(Of Slider_Data_class)
