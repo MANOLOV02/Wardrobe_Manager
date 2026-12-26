@@ -559,8 +559,7 @@ Public Class Editor_Form
         ' contra un catalogo que diga `Belly` no encontraba el slider y no se propagaba nada — en FO4
         ' con la vista en Big o Small eso dejaba la edicion sin llegar ni al preview ni al .nif.
         ' (El Ordinal de ApplyZapToggles es otra cosa: ahi replica el operator[] del canonico.)
-        Dim movido = Selected_Slider.Sliders.FirstOrDefault(
-            Function(x) String.Equals(x.Nombre, sliderName, StringComparison.OrdinalIgnoreCase))
+        Dim movido = Selected_Slider.SliderConNombre(sliderName)
         If movido Is Nothing Then Exit Sub
 
         ' `bZap && !bUV` — la guarda de la FASE 1 (BodySlideApp.cpp), que es la que decide con

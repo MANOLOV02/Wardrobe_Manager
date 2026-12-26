@@ -178,8 +178,7 @@ Public Class Conform_Form
                     Dim sliderDeltaList As New List(Of (SliderName As String, Deltas As Dictionary(Of Integer, Vector3)))
                     For Each sliderName In checkedSliders
                         token.ThrowIfCancellationRequested()
-                        Dim slider = sliderSet.Sliders.FirstOrDefault(
-                            Function(s) s.Nombre.Equals(sliderName, StringComparison.OrdinalIgnoreCase))
+                        Dim slider = sliderSet.SliderConNombre(sliderName)
                         If slider Is Nothing Then Continue For
 
                         Dim dat = slider.Datas.FirstOrDefault(

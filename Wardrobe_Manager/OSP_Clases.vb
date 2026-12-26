@@ -2923,7 +2923,7 @@ Public Class OSP_Project_Class
 
         ' Agrega Sliders Faltantes
         For Each slid In Sliderset_Target.Sliders
-            If Not Sliderset_Madre.Sliders.Any(Function(pf) pf.Nombre.Equals(slid.Nombre, StringComparison.OrdinalIgnoreCase)) Then
+            If Sliderset_Madre.SliderConNombre(slid.Nombre) Is Nothing Then
                 Dim nodo = Sliderset_Madre.Nodo.AppendChild(Sliderset_Madre.ParentOSP.xml.ImportNode(slid.Nodo.Clone, True))
                 For Each ch In nodo.SelectNodes("Data")
                     nodo.RemoveChild(ch)
@@ -3054,7 +3054,7 @@ Public Class OSP_Project_Class
                     End If
                 End If
 
-                Dim slid As Slider_class = Sliderset_Madre.Sliders.FirstOrDefault(Function(pf) pf.Nombre.Equals(dat.ParentSlider.Nombre, StringComparison.OrdinalIgnoreCase))
+                Dim slid As Slider_class = Sliderset_Madre.SliderConNombre(dat.ParentSlider.Nombre)
                 If slid Is Nothing Then Continue For
                 Dim new_dat As New Slider_Data_class(slid.Nodo.AppendChild(Sliderset_Madre.ParentOSP.xml.ImportNode(dat.Nodo.Clone, True)), slid)
                 slid.Datas.Add(new_dat)

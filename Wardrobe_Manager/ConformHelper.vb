@@ -297,8 +297,7 @@ Public Class ConformHelper
         For Each res In results
             If res.Deltas.Count = 0 Then Continue For
 
-            Dim slider = sliderSet.Sliders.FirstOrDefault(
-                Function(s) s.Nombre.Equals(res.SliderName, StringComparison.OrdinalIgnoreCase))
+            Dim slider = sliderSet.SliderConNombre(res.SliderName)
             If slider Is Nothing Then Continue For
 
             Dim blockName = targetName.Replace(":", "_") & slider.Nombre
