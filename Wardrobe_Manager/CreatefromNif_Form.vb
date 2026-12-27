@@ -227,6 +227,7 @@ Public Class Create_from_Nif_Form
             Dim filLoc As FilesDictionary_class.File_Location = Nothing
             If bytes Is Nothing AndAlso Not FilesDictionary_class.Dictionary.TryGetValue(fil, filLoc) Then Return
             selected_slider.NIFContent.Load_Manolo(If(bytes, filLoc.GetBytes))
+            Dim repetidas = ShapeRenameHelper.NombrarAlCrear(selected_slider, If(TriFileParese?.ShapeMorphs.Keys, Enumerable.Empty(Of String)()))
 
             Dim OptResult As NifFileOptimizeResult = Nothing
             Dim ver = selected_slider.NIFContent.Header.Version
@@ -284,7 +285,19 @@ Public Class Create_from_Nif_Form
             If Not IsNothing(TriFileParese) Then
                 Try
                     For Each shapeMorph In TriFileParese.ShapeMorphs
+                        ' A name the NIF repeated: Fallout 4 gives the morph to the first shape of that name (f4ee, BodyMorphInterface.cpp:1372), which kept
+                        ' it, so there the entry is read as any other. Skyrim gives it to every one (skee64, BodyMorphInterface.cpp:613-617) and drops it
+                        ' whole on those whose vertices it does not fit in (m_maxIndex, :364/:405/:447).
+                        Dim candidatas As List(Of (Nombre As String, Vertices As Integer)) = Nothing
+                        Dim renombradas As List(Of String) = Nothing
+                        If Config_App.Current.Game = Config_App.Game_Enum.Skyrim AndAlso repetidas.TryGetValue(shapeMorph.Key, renombradas) Then
+                            candidatas = selected_slider.NIFContent.NifShapes.
+                                Where(Function(s) renombradas.Contains(s.Name.String)).
+                                Select(Function(s) (s.Name.String, ShapeGeometryFactory.[For](s, selected_slider.NIFContent).VertexCount)).ToList()
+                        End If
                         For Each morp In shapeMorph.Value
+                            Dim destinos = candidatas?.Where(Function(c) morp.MaxVertexIndex < c.Vertices).ToList()
+                            If destinos IsNot Nothing AndAlso destinos.Count = 0 Then Continue For   ' it moves nothing in the game
                             Dim esUv As Boolean = (morp.MorphType = FO4_Base_Library.TriMorphType.UV)
                             Dim existente = selected_slider.SliderConNombre(morp.Name)
                             If existente Is Nothing Then
@@ -306,6 +319,13 @@ Public Class Create_from_Nif_Form
                                 Continue For
                             End If
                             Dim slider = selected_slider.SliderConNombre(morp.Name)
+                            If destinos IsNot Nothing Then
+                                For Each destino In destinos
+                                    ShapeDuplicacionNucleo.EscribirMorphsDelNuevo(selected_slider, slider, destino.Nombre,
+                                        morp.Offsets.Select(Function(dif) New OSD_DataDiff_Class With {.Index = dif.Key, .X = dif.Value.X, .Y = dif.Value.Y, .Z = dif.Value.Z}).ToList())
+                                Next
+                                Continue For
+                            End If
                             Dim dat As Slider_Data_class
                             Dim datnombre = shapeMorph.Key.Replace(":", "_") + slider.Nombre
                             If Not slider.Datas.Any(Function(pf) pf.Nombre.Equals(datnombre, StringComparison.OrdinalIgnoreCase)) Then

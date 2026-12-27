@@ -14,6 +14,8 @@ Public Class Conform_Form
 
     Private ReadOnly _sliderSet As SliderSet_Class
     Private ReadOnly _targetShape As Shape_class
+    ''' <summary>The shapes cboSource lists, in its order: two of them can have one name.</summary>
+    Private _sources As List(Of Shape_class)
     Public Event Apply_Conformed(frm As Conform_Form)
     Private _cts As CancellationTokenSource = Nothing
 
@@ -35,10 +37,9 @@ Public Class Conform_Form
 
     Private Sub PopulateControls()
         cboSource.Items.Clear()
-        For Each shap In _sliderSet.Shapes
-            If shap IsNot _targetShape Then
-                cboSource.Items.Add(shap.Target)
-            End If
+        _sources = _sliderSet.Shapes.Where(Function(shap) shap IsNot _targetShape).ToList()
+        For Each shap In _sources
+            cboSource.Items.Add(shap.Target)
         Next
         If cboSource.Items.Count > 0 Then cboSource.SelectedIndex = 0
 
@@ -76,8 +77,8 @@ Public Class Conform_Form
     End Sub
 
     Private Async Sub StartComputation()
-        Dim sourceShapeName = TryCast(cboSource.SelectedItem, String)
-        If String.IsNullOrEmpty(sourceShapeName) Then Exit Sub
+        If cboSource.SelectedIndex < 0 Then Exit Sub
+        Dim sourceShape = _sources(cboSource.SelectedIndex)
 
         Dim checkedSliders As New List(Of String)
         For i = 0 To clbSliders.Items.Count - 1
@@ -130,10 +131,8 @@ Public Class Conform_Form
                         Throw New InvalidOperationException("Could not load shape data for the project.")
                     End If
 
-                    Dim sourceShape = sliderSet.Shapes.FirstOrDefault(
-                        Function(s) s.Target.Equals(sourceShapeName, StringComparison.OrdinalIgnoreCase))
-                    If sourceShape Is Nothing OrElse sourceShape.RelatedNifShape Is Nothing Then
-                        Throw New InvalidOperationException($"Source shape '{sourceShapeName}' not found or has no NIF data.")
+                    If sourceShape.RelatedNifShape Is Nothing Then
+                        Throw New InvalidOperationException($"Source shape '{sourceShape.Target}' not found or has no NIF data.")
                     End If
                     If targetShape.RelatedNifShape Is Nothing Then
                         Throw New InvalidOperationException("Target shape has no NIF data.")
@@ -181,12 +180,8 @@ Public Class Conform_Form
                         Dim slider = sliderSet.SliderConNombre(sliderName)
                         If slider Is Nothing Then Continue For
 
-                        Dim dat = slider.Datas.FirstOrDefault(
-                            Function(d) d.Target.Equals(sourceShape.Target, StringComparison.OrdinalIgnoreCase) AndAlso d.Islocal)
-                        If dat Is Nothing Then
-                            dat = slider.Datas.FirstOrDefault(
-                                Function(d) d.Target.Equals(sourceShape.Target, StringComparison.OrdinalIgnoreCase))
-                        End If
+                        Dim dat = slider.Datas.FirstOrDefault(Function(d) d.RelatedShape Is sourceShape AndAlso d.Islocal)
+                        If dat Is Nothing Then dat = slider.Datas.FirstOrDefault(Function(d) d.RelatedShape Is sourceShape)
                         If dat Is Nothing Then Continue For
 
                         Dim block = dat.RelatedOSDBlocks.FirstOrDefault()

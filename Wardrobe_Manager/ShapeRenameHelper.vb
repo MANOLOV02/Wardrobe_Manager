@@ -5,14 +5,18 @@ Imports NiflySharp
 ''' Rename de una shape del proyecto: todo lo que la nombra por texto. Canon: <c>OutfitProject::RenameShape</c>
 ''' (OutfitProject.cpp:5713-5783), sin sus dos defectos (datos externos que quedan apuntando al nombre viejo, y alias
 ''' borrados por PREFIJO en <c>Automorph::RenameShape</c>), y además con lo que la app ya mantiene y OS no: secuencias y
-''' palette del NIF, el XML de HDT-SMP y el material por shape.
+''' palette del NIF y el XML de HDT-SMP.
 ''' <para>DOS CAPAS, cada una con un solo dueño:</para>
 ''' <list type="bullet">
-''' <item><see cref="RenombrarIdentidad"/>: NIF (+ animación + palette), &lt;Shape&gt;, BaseMaterials, XML de SMP,
+''' <item><see cref="RenombrarIdentidad"/>: NIF (+ animación + palette), &lt;Shape&gt;, XML de SMP,
 ''' &lt;ReferenceInfo ShapeName&gt; y cachés. La usan el botón Rename y Merge (que conserva su propia ley de datos).</item>
 ''' <item>Datos (<see cref="PlanearDatos"/> / <see cref="AplicarDatos"/>): la ley de nombres de OS para cada &lt;Data&gt;
 ''' y la copia a local de los externos. Solo el botón Rename.</item>
 ''' </list>
+''' <para>CON DOS SHAPES DEL MISMO NOMBRE, lo que va por nombre es de la primera: sus &lt;Data&gt;
+''' (<see cref="Slider_Data_class.RelatedShape"/>), el XML de SMP y ReferenceInfo (<see cref="SliderSet_Class.EsLaPrimeraDeSuNombre"/>). Renombrar
+''' otra no los toca. <see cref="OfrecerRenombre"/> da un nombre propio a una segunda antes de escribirle datos de slider, y
+''' <see cref="NombrarAlCrear"/> a todas al crear un proyecto.</para>
 ''' </summary>
 Public NotInheritable Class ShapeRenameHelper
 
@@ -56,7 +60,7 @@ Public NotInheritable Class ShapeRenameHelper
         If formaDeDatos IsNot Nothing Then
             Dim prefijo = nombre.Replace(":", "_")
             For Each sl In ss.Sliders
-                If Not sl.Datas.Any(Function(d) d.Target.Equals(formaDeDatos.Target, StringComparison.OrdinalIgnoreCase)) Then Continue For
+                If Not sl.Datas.Any(Function(d) d.RelatedShape Is formaDeDatos) Then Continue For
                 If Text.Encoding.UTF8.GetByteCount(prefijo & sl.Nombre) > 255 Then
                     Return $"The morph data name for slider '{sl.Nombre}' would exceed 255 bytes (limit of the .osd format)."
                 End If
@@ -94,7 +98,7 @@ Public NotInheritable Class ShapeRenameHelper
         Return nombreViejo
     End Function
 
-    ''' <summary>El plan de datos: cada &lt;Data&gt; cuyo target es el de la shape (exacto sin mayúsculas, como resuelve la
+    ''' <summary>El plan de datos: cada &lt;Data&gt; de la shape (<see cref="Slider_Data_class.RelatedShape"/>, como resuelve la
     ''' app; nunca por prefijo — defecto de Automorph::RenameShape), con sus bloques capturados como OBJETOS antes de
     ''' cualquier mutación (las cachés resuelven por nombre y se invalidan al final). Lanza, sin haber mutado nada:
     ''' <list type="bullet">
@@ -111,7 +115,7 @@ Public NotInheritable Class ShapeRenameHelper
         Dim plan As New List(Of DatoPlaneado)
         For Each sl In ss.Sliders
             For Each d In sl.Datas
-                If Not d.Target.Equals(targetViejo, StringComparison.OrdinalIgnoreCase) Then Continue For
+                If d.RelatedShape IsNot shape Then Continue For
                 plan.Add(New DatoPlaneado With {.Dato = d, .NombreNuevo = NombreDeDatoNuevo(d.Nombre, targetViejo, nuevo, sl.Nombre)})
             Next
         Next
@@ -218,6 +222,8 @@ Public NotInheritable Class ShapeRenameHelper
     Public Shared Function RenombrarIdentidad(shape As Shape_class, ss As SliderSet_Class, nuevo As String) As ResultadoIdentidad
         Dim r As New ResultadoIdentidad
         Dim nif = ss.NIFContent
+        ' Con el nombre viejo, antes de cambiar nada: lo que apunta a la shape por nombre (SMP, ReferenceInfo) es de la primera que lo lleva.
+        Dim esLaPrimera = ss.EsLaPrimeraDeSuNombre(shape)
         ' Todo lo que se resuelve por el nombre viejo, ANTES de cambiarlo (NifBlocksOf resuelve por Nombre): el bloque de una
         ' shape tomada o los de una apartada (ola 7g, r19k-04: el merge las lleva al resultado y las renombra si chocan).
         Dim nifShapes = ss.NifBlocksOf(shape)
@@ -231,15 +237,6 @@ Public NotInheritable Class ShapeRenameHelper
         Dim viejoNif = nifShapes.FirstOrDefault()?.Name?.String
         Dim viejoNombre = shape.Nombre
 
-        ' Material: la MISMA entrada (mismo objeto: ediciones sin guardar viajan con la shape) bajo la clave nueva. Una
-        ' entrada vieja con el nombre nuevo (de una shape borrada antes) se descarta: le daría a esta otro material.
-        Dim bm = nif.BaseMaterials
-        Dim entrada As Nifcontent_Class_Manolo.RelatedMaterial_Class = Nothing
-        Dim tenia = viejoNif IsNot Nothing AndAlso bm.TryGetValue(viejoNif, entrada)
-        If tenia Then bm.Remove(viejoNif)
-        bm.Remove(nuevo)
-        If tenia Then bm(nuevo) = entrada
-
         For Each nifShape In nifShapes
             Dim a = nif.RenombrarShapeConAnimacion(nifShape, nuevo)
             r.BloquesAnimacion += a.Bloques
@@ -250,7 +247,7 @@ Public NotInheritable Class ShapeRenameHelper
         shape.Target = nuevo
 
         ' HDT-SMP liga la física por el nombre de la shape del NIF.
-        If Not String.IsNullOrEmpty(ss.PhysicsXmlContent) Then
+        If esLaPrimera AndAlso Not String.IsNullOrEmpty(ss.PhysicsXmlContent) Then
             Dim smp = SmpPhysicsXml.RenombrarShape(ss.PhysicsXmlContent, If(viejoNif, viejoNombre), nuevo)
             If smp.Parseo Then
                 ss.PhysicsXmlContent = smp.Xml
@@ -263,7 +260,7 @@ Public NotInheritable Class ShapeRenameHelper
         ' <ReferenceInfo ShapeName>: OS lo reescribe con el nombre de la base salvo que el set referencie OTRO proyecto
         ' (ProjectFile + ProjectName + ShapeName, OutfitProject.cpp:461-466). Decisión del usuario 3-oct-2026.
         Dim refInfo = TryCast(ss.Nodo.SelectSingleNode("ReferenceInfo"), XmlElement)
-        If refInfo IsNot Nothing AndAlso
+        If esLaPrimera AndAlso refInfo IsNot Nothing AndAlso
            Not (refInfo.GetAttribute("ProjectFile").Length > 0 AndAlso refInfo.GetAttribute("ProjectName").Length > 0) AndAlso
            String.Equals(refInfo.GetAttribute("ShapeName"), viejoNombre, StringComparison.Ordinal) Then
             refInfo.SetAttribute("ShapeName", nuevo)
@@ -283,12 +280,12 @@ Public NotInheritable Class ShapeRenameHelper
     End Structure
 
     ''' <summary>El plan completo del botón, sin mutar: validación del nombre (la de los nombres de datos la hace el plan
-    ''' sobre los que de verdad produce), plan de datos y XML de SMP parseable.</summary>
+    ''' sobre los que de verdad produce), plan de datos y, si el rename lo va a tocar (la shape es la primera de su nombre), XML de SMP parseable.</summary>
     Private Shared Function Planear(shape As Shape_class, ss As SliderSet_Class, nuevo As String) As List(Of DatoPlaneado)
         Dim motivo = MotivoNombreInvalido(ss, nuevo, shape)
         If motivo IsNot Nothing Then Throw New InvalidOperationException(motivo)
         Dim plan = PlanearDatos(shape, ss, nuevo)
-        If Not String.IsNullOrEmpty(ss.PhysicsXmlContent) Then
+        If ss.EsLaPrimeraDeSuNombre(shape) AndAlso Not String.IsNullOrEmpty(ss.PhysicsXmlContent) Then
             Dim prueba = SmpPhysicsXml.RenombrarShape(ss.PhysicsXmlContent, If(shape.RelatedNifShape?.Name?.String, shape.Nombre), nuevo)
             If Not prueba.Parseo Then
                 Throw New InvalidOperationException("The project's physics XML cannot be parsed, so its reference to this shape cannot be renamed.")
@@ -315,6 +312,60 @@ Public NotInheritable Class ShapeRenameHelper
         Dim d = AplicarDatos(ss, plan, nuevo)
         Dim id = RenombrarIdentidad(shape, ss, nuevo)
         Return New ResultadoRename With {.Identidad = id, .Datos = d.Datos, .ExternosCopiados = d.Externos, .CompartidosCopiados = d.Compartidos}
+    End Function
+
+    ''' <summary>Un nombre para una shape de <paramref name="ss"/> que comparte el suyo: además de libre en el proyecto y en el NIF
+    ''' (<see cref="SliderSet_Class.ShapeNameFree"/>), sin nodo que lo lleve, porque el motor busca un objeto por nombre entre nodos y shapes
+    ''' (GetObjectByName, FO4 0x1416BEEB0).</summary>
+    Private Shared Function NombrePropioLibre(ss As SliderSet_Class, nombre As String) As Boolean
+        Return ss.ShapeNameFree(nombre) AndAlso
+            Not ss.NIFContent.Blocks.OfType(Of NiflySharp.Blocks.NiNode)().Any(Function(n) String.Equals(n.Name?.String, nombre, StringComparison.OrdinalIgnoreCase))
+    End Function
+
+    ''' <summary>⛔ SEDE ÚNICA de lo que hacen zap, Conform y Merge antes de escribir datos de slider en una shape de un proyecto que trae nombres
+    ''' repetidos: el .osp y el .osd los guardan por nombre, y ese nombre es de la primera (<see cref="Shape_class.SusDatosPorNombre"/>). Si
+    ''' <paramref name="shape"/> no es la primera y el proyecto tiene algún slider o zap, ofrece renombrarla; si no es posible, dice el motivo.</summary>
+    ''' <returns>Sigue: el gesto puede seguir. Renombrada: aceptado y hecho (el llamador actualiza su lista y marca la edición).</returns>
+    Public Shared Function OfrecerRenombre(shape As Shape_class, ss As SliderSet_Class) As (Sigue As Boolean, Renombrada As Boolean)
+        If shape.SusDatosPorNombre OrElse ss.Sliders.Count = 0 Then Return (True, False)
+        Dim nuevo = SliderSet_Class.PrimerNombreLibre(shape.Nombre, 1, Function(n) NombrePropioLibre(ss, n))
+        Dim motivo = MotivoParaNoRenombrar(shape, ss, nuevo)
+        If motivo IsNot Nothing Then
+            MsgBox(motivo, vbOKOnly + vbExclamation, "Rename shape")
+            Return (False, False)
+        End If
+        If MsgBox($"Another shape named '{shape.Nombre}' comes first in this project, and slider data is stored by shape name. Rename this shape to '{nuevo}' and continue?" & vbCrLf &
+                  "Changes stay in memory until you save.", vbYesNo + vbQuestion, "Rename shape") <> vbYes Then Return (False, False)
+        Renombrar(shape, ss, nuevo)
+        Return (True, True)
+    End Function
+
+    ''' <summary>Create from NIF, sobre el NIF recién leído y antes de convertirlo y de crear las filas del proyecto (el .osp, el .osd y el .tri
+    ''' identifican una shape por nombre): cada shape que toma el cargador (<see cref="Nifcontent_Class_Manolo.TakesShape"/>) queda con un nombre
+    ''' propio. En cada grupo del mismo nombre la primera lo conserva y las demás toman nombre_1, nombre_2…; las que no tienen nombre,
+    ''' Shape_0, Shape_1… (la convención de SceneNifExporter): el primero libre (<see cref="NombrePropioLibre"/>) que no sea una clave del .tri, que le
+    ''' daría morphs que no son suyos.
+    ''' <para>Va antes de Optimize porque la conversión de LE llama a RenameDuplicateShapes de NiflySharp, que no sabe de secuencias ni de .tri.</para></summary>
+    ''' <returns>Por nombre repetido, los nombres con que quedaron sus shapes, en orden de bloque. Vacío si no había repetidas.</returns>
+    Public Shared Function NombrarAlCrear(ss As SliderSet_Class, clavesDelTri As IEnumerable(Of String)) As Dictionary(Of String, List(Of String))
+        Dim nif = ss.NIFContent
+        Dim delTri As New HashSet(Of String)(clavesDelTri, StringComparer.OrdinalIgnoreCase)
+        Dim libre = Function(n As String) NombrePropioLibre(ss, n) AndAlso Not delTri.Contains(n)
+        Dim tomadas = nif.NifShapes.Where(Function(s) s IsNot Nothing AndAlso nif.TakesShape(s)).ToList()
+        Dim repetidas As New Dictionary(Of String, List(Of String))(StringComparer.OrdinalIgnoreCase)
+        For Each grupo In tomadas.GroupBy(Function(s) If(s.Name?.String, ""), StringComparer.OrdinalIgnoreCase)
+            If grupo.Key = "" Then
+                For Each s In grupo
+                    nif.RenombrarShapeConAnimacion(s, SliderSet_Class.PrimerNombreLibre("Shape", 0, libre))
+                Next
+            ElseIf grupo.Count() > 1 Then
+                For Each s In grupo.Skip(1)
+                    nif.RenombrarShapeConAnimacion(s, SliderSet_Class.PrimerNombreLibre(s.Name.String, 1, libre))
+                Next
+                repetidas.Add(grupo.Key, grupo.Select(Function(s) s.Name.String).ToList())
+            End If
+        Next
+        Return repetidas
     End Function
 
 End Class

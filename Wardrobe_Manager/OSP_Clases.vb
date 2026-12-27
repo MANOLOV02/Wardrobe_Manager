@@ -2571,6 +2571,8 @@ Public Class OSP_Project_Class
             End If
             If externalOsdPaths.Length <> 0 Then Sliderset_Target.OSDContent_External.Load(externalOsdPaths)
 
+            ' A save leaves the project loaded no more but with its blocks (Save_Shapedatas): they are the NIF's before this load.
+            Sliderset_Target.SoltarBloques()
             Sliderset_Target.NIFContent.Load_Manolo(Sliderset_Target.SourceFileFullPath)
 
             ' SSE: detección de física HDT-SMP. Fuente AUTORITATIVA = el NiStringExtraData in-NIF (su
@@ -2852,13 +2854,7 @@ Public Class OSP_Project_Class
         ' Ola 7g tester (WmMismaEscenaGate --ola7g, case 14): the madre side only (the target's other shapes and its NIF left out).
         If WM_RenderExtensions.GateMutantOn("g7-merge-no-target-side") Then choca = Function(n As String) Not madre.ShapeNameFree(n)
 #End If
-        Dim nuevo = base
-        Dim indice = 0
-        While choca(nuevo)
-            nuevo = base & "_" & indice.ToString(CultureInfo.InvariantCulture)
-            indice += 1
-        End While
-        Return nuevo
+        Return If(choca(base), SliderSet_Class.PrimerNombreLibre(base, 0, Function(n) Not choca(n)), base)
     End Function
 
     Public Shared Function Merge_Proyecto(Sliderset_Madre As SliderSet_Class, Sliderset_Source As SliderSet_Class, ExcludeReference As Boolean, Keep_Physics As Boolean, Optional context As ProjectLoadContext = Nothing) As SliderSet_Class
@@ -3243,8 +3239,7 @@ Public Class SliderSet_Class
         Return ProjectShapes().OrderBy(Function(s) nodos.IndexOf(s.Nodo)).ToList()
     End Function
 
-    ''' <summary>Ola 7g (r19k-04): the NIF blocks of a project shape - a taken shape's block (Shape_class.RelatedNifShape: its
-    ''' name's first taken block), or every block of a set-aside shape's name (no taken block has it: NifShapesByLoaderLaw
+    ''' <summary>Ola 7g (r19k-04): the NIF blocks of a project shape - a taken shape's block (Shape_class.RelatedNifShape), or every block of a set-aside shape's name (no taken block has it: NifShapesByLoaderLaw
     ''' .UntakenOnly). Empty for a shape the NIF does not have. ShapeRenameHelper.RenombrarIdentidad renames what this gives.</summary>
     Public Function NifBlocksOf(shape As Shape_class) As List(Of INiShape)
         Dim taken = shape.RelatedNifShape
@@ -3302,20 +3297,57 @@ Public Class SliderSet_Class
     End Function
 
     ''' <summary>Ola 7e round 5 (r19k-03): ONE walk of the NIF's shape blocks by the loader's law (Nifcontent_Class_Manolo.TakesShape),
-    ''' for its two readers: Taken - each name's first taken block (the name index behind RelatedNifShape) - and UntakenOnly - the
-    ''' names no taken block has (SetAsideUntakenShapes). A name a taken block and an untaken one share is taken, so the set-aside is
-    ''' exactly the index's complement.</summary>
-    Private Function NifShapesByLoaderLaw() As (Taken As Dictionary(Of String, INiShape), UntakenOnly As HashSet(Of String))
-        Dim taken As New Dictionary(Of String, INiShape)(StringComparer.OrdinalIgnoreCase)
+    ''' for its two readers: Taken - each name's taken blocks, in block order (AsignarBloques: the block of each project shape) - and
+    ''' UntakenOnly - the names no taken block has (SetAsideUntakenShapes). A name a taken block and an untaken one share is taken, so the
+    ''' set-aside is exactly the index's complement.</summary>
+    Private Function NifShapesByLoaderLaw() As (Taken As Dictionary(Of String, List(Of INiShape)), UntakenOnly As HashSet(Of String))
+        Dim taken As New Dictionary(Of String, List(Of INiShape))(StringComparer.OrdinalIgnoreCase)
         Dim untaken As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         If NIFContent IsNot Nothing Then
             For Each b In NIFContent.NifShapes
                 If b Is Nothing OrElse b.Name Is Nothing OrElse String.IsNullOrWhiteSpace(b.Name.String) Then Continue For
-                If NIFContent.TakesShape(b) Then taken.TryAdd(b.Name.String, b) Else untaken.Add(b.Name.String)
+                If Not NIFContent.TakesShape(b) Then untaken.Add(b.Name.String) : Continue For
+                Dim suyos As List(Of INiShape) = Nothing
+                If Not taken.TryGetValue(b.Name.String, suyos) Then suyos = New List(Of INiShape) : taken.Add(b.Name.String, suyos)
+                suyos.Add(b)
             Next
         End If
         untaken.ExceptWith(taken.Keys)
         Return (taken, untaken)
+    End Function
+
+    ''' <summary>The NIF block of each project shape (Shape_class.BloqueDelNif), of the loaded NIF. A name the .osp gives once is its first taken
+    ''' block. A name it gives more than once - Create from NIF wrote one &lt;Shape&gt; for each block, in block order - is the first with the first
+    ''' block, the second with the second, and so on. A shape keeps the block it has while that block is in the NIF with the shape's name: when a
+    ''' block leaves before its shape (MergeShapesHelper.Merge), the others do not move. A shape without a block of its own left takes the first.</summary>
+    Private Sub AsignarBloques()
+        Dim tomados = NifShapesByLoaderLaw().Taken
+        For Each grupo In ProjectShapes().GroupBy(Function(s) s.Nombre, StringComparer.OrdinalIgnoreCase)
+            Dim bloques As List(Of INiShape) = Nothing
+            If Not tomados.TryGetValue(grupo.Key, bloques) Then
+                For Each s In grupo : s.BloqueDelNif = Nothing : Next
+                Continue For
+            End If
+            Dim libres = bloques.ToList()
+            Dim sinBloque As New List(Of Shape_class)
+            For Each s In grupo
+                If s.BloqueDelNif Is Nothing OrElse Not libres.Remove(s.BloqueDelNif) Then sinBloque.Add(s)
+            Next
+            For i = 0 To sinBloque.Count - 1
+                sinBloque(i).BloqueDelNif = If(i < libres.Count, libres(i), bloques(0))
+            Next
+        Next
+    End Sub
+
+    ''' <summary>The NIF is another one (a load, a restore, an unload): no shape keeps a block of the one before.</summary>
+    Friend Sub SoltarBloques()
+        For Each s In ProjectShapes() : s.BloqueDelNif = Nothing : Next
+        InvalidateShapeDataLookupCache()
+    End Sub
+
+    ''' <summary><paramref name="shape"/> is the first project shape of its name: the one the physics XML and the ReferenceInfo, which name a shape, name.</summary>
+    Friend Function EsLaPrimeraDeSuNombre(shape As Shape_class) As Boolean
+        Return ProjectShapes().First(Function(s) s Is shape OrElse s.Nombre.Equals(shape.Nombre, StringComparison.OrdinalIgnoreCase)) Is shape
     End Function
 
     ''' <summary>Ola 7e round 4 (r19k-01b): splits the project's shapes by the loaded NIF - a shape whose name no block the loader takes
@@ -3385,11 +3417,6 @@ Public Class SliderSet_Class
     Private _ShapeHasLocalCache As New Dictionary(Of String, Boolean)(StringComparer.OrdinalIgnoreCase)
     Private _ShapeHasExternalCache As New Dictionary(Of String, Boolean)(StringComparer.OrdinalIgnoreCase)
 
-    ' Polymorphic cache: any shape that ShapeGeometryFactory.IsSupported accepts (BSTriShape
-    ' family + NiTriShape family) lives here.  Callers that need BSTriShape-specific fields
-    ' (Editor_Form weight viz, MergeShapesHelper packed VertexData concat) must TryCast at
-    ' the access site and gracefully degrade for non-BS shapes.
-    Private _NifShapeByNameCache As New Dictionary(Of String, INiShape)(StringComparer.OrdinalIgnoreCase)
     Private _LocalOsdBlocksByNameCache As New Dictionary(Of String, List(Of OSD_Block_Class))(StringComparer.OrdinalIgnoreCase)
     Private _ExternalOsdBlocksByNameCache As New Dictionary(Of String, List(Of OSD_Block_Class))(StringComparer.OrdinalIgnoreCase)
     Public Property BypassDiskShapeDataLoad As Boolean = False
@@ -3406,13 +3433,13 @@ Public Class SliderSet_Class
         For Each shp In Shapes
             shp.MorphDiffs = Nothing
         Next
-        ' CRITICAL: Vaciar los dicts cacheados. Si no, las referencias a BSTriShape y
-        ' OSD_Block_Class del NIF/OSD viejos mantienen VIVO el vertex data y los morph
-        ' blocks despues de que UnloadShapeData haya reemplazado NIFContent/OSDContent.
+        ' CRITICAL: Vaciar los dicts cacheados. Si no, las referencias a los
+        ' OSD_Block_Class del OSD viejo mantienen VIVOS los morph
+        ' blocks despues de que UnloadShapeData haya reemplazado OSDContent (los bloques
+        ' del NIF los suelta SoltarBloques).
         ' Sin este clear, en un bulk deep load que toca cada sliderset una sola vez,
         ' los viejos nunca se rebuildeaban y todo se acumulaba en el heap -> ~15MB/slider
         ' de leak acumulado hasta tirar la RAM.
-        _NifShapeByNameCache.Clear()
         _LocalOsdBlocksByNameCache.Clear()
         _ExternalOsdBlocksByNameCache.Clear()
     End Sub
@@ -3473,7 +3500,6 @@ Public Class SliderSet_Class
     End Sub
 
     Private Sub EnsureShapeDataLookupCacheCore()
-        _NifShapeByNameCache = New Dictionary(Of String, INiShape)(StringComparer.OrdinalIgnoreCase)
         _LocalOsdBlocksByNameCache = New Dictionary(Of String, List(Of OSD_Block_Class))(StringComparer.OrdinalIgnoreCase)
         _ExternalOsdBlocksByNameCache = New Dictionary(Of String, List(Of OSD_Block_Class))(StringComparer.OrdinalIgnoreCase)
 
@@ -3483,9 +3509,7 @@ Public Class SliderSet_Class
             ' Ola 7e rounds 4-5 (r19k-01b, r19k-03): the taken half of the one walk by the loader's law (NifShapesByLoaderLaw: TakesShape -
             ' the class, its geometry and a shader with a material), whose other half SetAsideUntakenShapes reads. Editor_Form /
             ' MergeShapesHelper / PhysicsWeightCollapseHelper that need BSTriShape-specific paths must TryCast at the access site.
-            For Each kv In NifShapesByLoaderLaw().Taken
-                _NifShapeByNameCache.Add(kv.Key, kv.Value)
-            Next
+            AsignarBloques()
         End If
 
         If Not IsNothing(OSDContent_Local) AndAlso Not IsNothing(OSDContent_Local.Blocks) Then
@@ -3525,11 +3549,10 @@ Public Class SliderSet_Class
         Return Nothing
     End Function
 
-    Friend Function GetNifShapeByNameCached(name As String) As INiShape
+    ''' <summary>The NIF block of <paramref name="shape"/> (AsignarBloques); Nothing while the shape data is not loaded.</summary>
+    Friend Function BloqueDe(shape As Shape_class) As INiShape
         EnsureShapeDataLookupCache()
-        Dim result As INiShape = Nothing
-        If _NifShapeByNameCache.TryGetValue(name, result) Then Return result
-        Return Nothing
+        Return If(_ShapeDataLookupCacheValid, shape.BloqueDelNif, Nothing)
     End Function
 
     ''' <summary>
@@ -3631,7 +3654,7 @@ Public Class SliderSet_Class
         ' GetShapeDataSignature() can detect .bgsm/.bgem changes without reloading the NIF first.
         CachedMaterialPaths.Clear()
         If NIFContent IsNot Nothing Then
-            For Each rm In NIFContent.BaseMaterials.Values
+            For Each rm In NIFContent.Materiales().Select(Function(x) x.Material)
                 If rm IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(rm.path) Then
                     CachedMaterialPaths.Add(rm.path)
                 End If
@@ -3646,7 +3669,7 @@ Public Class SliderSet_Class
     Public Sub UnloadShapeData(Optional clearFileSignatures As Boolean = False)
         WM_RenderExtensions.ReleaseViewsOf(Me)
         OSP_Project_Class.ForgetLoadedShapeDataSlot(Me)
-        InvalidateShapeDataLookupCache()
+        SoltarBloques()
 
         ' Limpieza explicita ANTES de soltar la referencia. NiflySharp.NifFile.Clear()
         ' vacia Blocks + Header.strings/blockTypes/blockTypeIndices/blockSizes. Sin
@@ -3667,11 +3690,11 @@ Public Class SliderSet_Class
             If OSDContent_External IsNot Nothing AndAlso OSDContent_External.Blocks IsNot Nothing Then OSDContent_External.Blocks.Clear()
         Catch
         End Try
-        ' BaseMaterials del viejo NIFContent: los FO4UnifiedMaterial_Class tienen
+        ' Los materiales del viejo NIFContent: los FO4UnifiedMaterial_Class tienen
         ' byte[] del BGSM/BGEM parseado. Si alguna estructura de NiflySharp los
         ' retiene via el shader ref, limpiar explicitamente ayuda.
         Try
-            If NIFContent IsNot Nothing AndAlso NIFContent.BaseMaterials IsNot Nothing Then NIFContent.BaseMaterials.Clear()
+            NIFContent?.VaciarMateriales()
         Catch
         End Try
 
@@ -4230,6 +4253,7 @@ Public Class SliderSet_Class
             If inst.NifBytes IsNot Nothing Then
                 Dim nuevo As New Nifcontent_Class_Manolo()
                 nuevo.Load_Manolo(inst.NifBytes)
+                SoltarBloques()
                 NIFContent = nuevo
             End If
 
@@ -4594,13 +4618,16 @@ Public Class SliderSet_Class
             Return n0
         End If
 #End If
-        Dim index = 0
-        Dim Nuevo As String = Prueba
-        While Not ShapeNameFree(Nuevo)
-            Nuevo = Prueba + "_" + index.ToString
-            index += 1
-        End While
-        Return Nuevo
+        Return If(ShapeNameFree(Prueba), Prueba, PrimerNombreLibre(Prueba, 0, Function(n) ShapeNameFree(n)))
+    End Function
+
+    ''' <summary>The first of <paramref name="nombre"/>_n, n from <paramref name="indice"/> up, that <paramref name="libre"/> takes.</summary>
+    Friend Shared Function PrimerNombreLibre(nombre As String, indice As Integer, libre As Func(Of String, Boolean)) As String
+        Do
+            Dim candidato = nombre & "_" & indice.ToString(CultureInfo.InvariantCulture)
+            If libre(candidato) Then Return candidato
+            indice += 1
+        Loop
     End Function
     ''' <summary>Nombre de dato libre: ningun &lt;Data&gt; lo usa en su texto Y ningun bloque del .osd local se llama asi (un
     ''' bloque huerfano con ese nombre haria que el dato nuevo resolviera a los dos y los sumara).</summary>
@@ -5121,13 +5148,9 @@ Public Class SliderSet_Class
         QuitarDelProyecto(Shape)
     End Sub
 
-    ''' <summary>La mitad del NIF de <see cref="RemoveShape"/>: el bloque de la shape, con su clausura y su animacion, y su material. Recibe el
-    ''' bloque: buscarlo por el nombre no distingue mayusculas (Shape_class.RelatedNifShape), y con el suyo ya borrado daba el de otra pieza.</summary>
+    ''' <summary>La mitad del NIF de <see cref="RemoveShape"/>: el bloque de la shape, con su clausura y su animacion, y su material
+    ''' (Nifcontent_Class_Manolo.RemoveShape_Manolo). Recibe el bloque.</summary>
     Friend Sub QuitarDelNif(enNif As NiflySharp.INiShape)
-        ' La entrada de BaseMaterials se va ANTES que el bloque, con la MISMA clave que el lector
-        ' (Shape_class.RelatedMaterial: RelatedNifShape.Name.String, case-sensitive). Si quedaba, una shape nueva con
-        ' ese nombre (Clone/Split la vuelven a proponer) heredaba el material de la borrada.
-        NIFContent.BaseMaterials.Remove(enNif.Name.String)
         NIFContent.RemoveShape_Manolo(enNif)
     End Sub
 
@@ -5137,6 +5160,7 @@ Public Class SliderSet_Class
         QuitarDatos(Sliders.SelectMany(Function(slid) slid.DatasDelOsp()).Where(Function(dat) dat.RelatedShape Is Shape).ToList())
         Nodo.RemoveChild(Shape.Nodo)
         Shapes.Remove(Shape)
+        Shape.BloqueDelNif = Nothing
         InvalidateAllLookupCaches()
     End Sub
 
@@ -5452,7 +5476,7 @@ Public Class Shape_class
     ''' are always BSTriShape so the factory always returns a BSTriShapeGeometry, but we keep
     ''' the IShapeGeometry abstraction here so SkinningHelper can stay polymorphic.
     ''' Cached lazily — resets when RelatedNifShape returns a new instance (e.g. after
-    ''' UnloadShapeData clears the NIF and a fresh load repopulates _NifShapeByNameCache).
+    ''' UnloadShapeData clears the NIF and a fresh load assigns the blocks again).
     ''' </summary>
     Private _cachedGeometry As IShapeGeometry
     Private _cachedGeometryFor As INiShape
@@ -5577,11 +5601,13 @@ Public Class Shape_class
     ''' </summary>
     Public ReadOnly Property RelatedNifShape As INiShape
         Get
-            Return Me.ParentSliderSet.GetNifShapeByNameCached(Me.Nombre)
+            Return Me.ParentSliderSet.BloqueDe(Me)
         End Get
     End Property
 
-
+    ''' <summary>This shape's block in the loaded NIF. Only its SliderSet writes and reads it (SliderSet_Class.AsignarBloques); everybody else reads
+    ''' <see cref="RelatedNifShape"/>.</summary>
+    Friend BloqueDelNif As INiShape
 
     Public Property ShowTexture As Boolean = True Implements IRenderableShape.ShowTexture
     Public Property ShowMask As Boolean = False Implements IRenderableShape.ShowMask
@@ -5595,18 +5621,11 @@ Public Class Shape_class
     Public Property TintColor As Color = Color.White Implements IRenderableShape.TintColor ' TINTE
     Public Property MaskedVertices As New HashSet(Of Integer)() Implements IRenderableShape.MaskedVertices
 
-    ''' <summary>⛔ <c>TryGetValue</c>, no el indexador: <c>BaseMaterials</c> es un diccionario y el
-    ''' indexador tira <c>KeyNotFoundException</c> si la clave falta — caso real, una shape del .osp
-    ''' cuyo bloque del NIF no quedó en el diccionario tras un rename que <c>Optimize</c> no reconstruyó.
-    ''' Ningún caller tiene Catch, y este lo consume el RENDER por frame vía <c>ShapeMaterial</c>, donde
-    ''' <c>MaterialData.MaterialBase</c> YA maneja el Nothing devolviendo un material vacío. Con el
-    ''' indexador, esa clave faltante propagaba una excepción desde adentro del bucle de dibujo.</summary>
+    ''' <summary>The material of this shape's block (Nifcontent_Class_Manolo.MaterialDe); Nothing without one, which the render, that reads it each
+    ''' frame through ShapeMaterial, takes as an empty material (MaterialData.MaterialBase).</summary>
     Public ReadOnly Property RelatedMaterial As Nifcontent_Class_Manolo.RelatedMaterial_Class
         Get
-            If IsNothing(RelatedNifShape) Then Return Nothing
-            Dim rel As Nifcontent_Class_Manolo.RelatedMaterial_Class = Nothing
-            Me.ParentSliderSet.NIFContent.BaseMaterials.TryGetValue(RelatedNifShape.Name.String, rel)
-            Return rel
+            Return Me.ParentSliderSet.NIFContent.MaterialDe(RelatedNifShape)
         End Get
     End Property
 
@@ -5661,14 +5680,24 @@ Public Class Shape_class
         End Get
     End Property
 
-    Public ReadOnly Property HasExternalSliders As Boolean
+    ''' <summary>The .osp and the .osd keep the slider data by shape name: with two shapes of one name it is the first's, and the other cannot have any
+    ''' (Slider_Data_class.RelatedShape).</summary>
+    Friend ReadOnly Property SusDatosPorNombre As Boolean
         Get
-            Return Me.ParentSliderSet.GetShapeHasExternalCached(Me.Target)
+            Return Me.ParentSliderSet.GetShapeByTargetCached(Me.Target) Is Me
         End Get
     End Property
+
+    ''' <summary>The project has external slider data of this shape (<see cref="SusDatosPorNombre"/>).</summary>
+    Public ReadOnly Property HasExternalSliders As Boolean
+        Get
+            Return SusDatosPorNombre AndAlso Me.ParentSliderSet.GetShapeHasExternalCached(Me.Target)
+        End Get
+    End Property
+    ''' <summary>The project has local slider data of this shape (<see cref="SusDatosPorNombre"/>).</summary>
     Public ReadOnly Property HasLocalSliders As Boolean
         Get
-            Return Me.ParentSliderSet.GetShapeHasLocalCached(Me.Target)
+            Return SusDatosPorNombre AndAlso Me.ParentSliderSet.GetShapeHasLocalCached(Me.Target)
         End Get
     End Property
     Public ReadOnly Property HasMixedSliders As Boolean
@@ -6315,8 +6344,7 @@ Public Class Slider_Data_class
                                                 slider As Slider_class,
                                                 sliderSet As SliderSet_Class,
                                                 osdFilename As String) As OSD_Block_Class
-        Dim targetDatas = slider.Datas.Where(
-            Function(d) d.Target.Equals(targetShape.Target, StringComparison.OrdinalIgnoreCase)).ToList()
+        Dim targetDatas = slider.Datas.Where(Function(d) d.RelatedShape Is targetShape).ToList()
         If targetDatas.Any(Function(d) d.Islocal) Then
             targetDatas = targetDatas.Where(Function(d) d.Islocal).ToList()
         End If

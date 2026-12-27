@@ -41,7 +41,12 @@ Public Class MergeShapesHelper
         If bones > Byte.MaxValue + 1 Then Throw New InvalidOperationException($"The merged shape would have {bones} bones and the game's file format holds up to {Byte.MaxValue + 1} per shape. Nothing was changed.")
     End Sub
 
-    Public Shared Sub Merge(targetShape As Shape_class, donorShapes As List(Of Shape_class), sliderSet As SliderSet_Class)
+    ''' <summary>Merges <paramref name="donorShapes"/> into <paramref name="targetShape"/>. <paramref name="puedeRecibirDatos"/> is asked for the target
+    ''' once the merge is known to fit the format and before anything changes: the donors' slider data are written by the target's name
+    ''' (ShapeRenameHelper.OfrecerRenombre).</summary>
+    ''' <returns>False: <paramref name="puedeRecibirDatos"/> said no, and nothing changed.</returns>
+    Public Shared Function Merge(targetShape As Shape_class, donorShapes As List(Of Shape_class), sliderSet As SliderSet_Class,
+                                 puedeRecibirDatos As Func(Of Shape_class, Boolean)) As Boolean
         ' Unified merge — works for the BSTriShape family AND NiTriShape family.  Per-vertex
         ' positions/normals/tangents/etc. are concatenated via ShapeArrays (polymorphic);
         ' per-vertex skin comes through ShapeArrays.Skinning (flat ShapeSkinningData).
@@ -161,6 +166,7 @@ Public Class MergeShapesHelper
             Next
         End If
         ThrowIfOverFormatLimits(targetGeom, donorShapes.Select(Function(d) d.IR_Geometry), If(niMergedBoneNifIndices, mergedBoneNifIndices).Count)
+        If Not puedeRecibirDatos(targetShape) Then Return False
 
         ' ── 1c. WHERE THE GAME DRAWS (pre-S7 paso 14, decisions of the user of 16-dic: the reference is the game) ──
         ' Step 2 appends the donor's vertices to the target's buffer. Each one is first taken, bone by bone, from where the game draws it in
@@ -423,7 +429,8 @@ Public Class MergeShapesHelper
         Next
 
         sliderSet.InvalidateAllLookupCaches()
-    End Sub
+        Return True
+    End Function
 
     ''' <summary>
     ''' Merge-specific segmentation handling for BSSubIndexTriShape.  Called after

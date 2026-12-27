@@ -578,7 +578,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         context = Nothing
         If shape Is Nothing OrElse shape.ParentSliderSet Is Nothing OrElse shape.ParentSliderSet.NIFContent Is Nothing Then Return False
 
-        Dim nifShape = ResolveNifShape(shape)
+        Dim nifShape = shape.RelatedNifShape
         If nifShape Is Nothing Then Return False
 
         Dim skin = ResolveSkin(shape, nifShape)
@@ -626,23 +626,6 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         Return snapshot
     End Function
 
-    Private Shared Function ResolveNifShape(shape As Shape_class) As INiShape
-        If shape Is Nothing OrElse shape.ParentSliderSet Is Nothing OrElse shape.ParentSliderSet.NIFContent Is Nothing Then Return Nothing
-
-        Dim expectedNames = New List(Of String) From {
-            NormalizeBoneName(shape.Nombre),
-            NormalizeBoneName(shape.Target)
-        }
-
-        For Each nifShape In shape.ParentSliderSet.NIFContent.NifShapes
-            Dim nifName = NormalizeBoneName(nifShape?.Name?.String)
-            If String.IsNullOrWhiteSpace(nifName) Then Continue For
-            If expectedNames.Any(Function(name) String.IsNullOrWhiteSpace(name) = False AndAlso String.Equals(name, nifName, StringComparison.OrdinalIgnoreCase)) Then Return nifShape
-        Next
-
-        Return Nothing
-    End Function
-
     Private Shared Function ResolveSkin(shape As Shape_class, nifShape As INiShape) As INiSkin
         If shape Is Nothing OrElse nifShape Is Nothing OrElse shape.ParentSliderSet Is Nothing OrElse shape.ParentSliderSet.NIFContent Is Nothing Then Return Nothing
         If nifShape.SkinInstanceRef Is Nothing OrElse nifShape.SkinInstanceRef.Index < 0 Then Return Nothing
@@ -653,7 +636,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         Dim boneNames As New List(Of String)
         If shape Is Nothing OrElse shape.ParentSliderSet Is Nothing OrElse shape.ParentSliderSet.NIFContent Is Nothing Then Return boneNames
 
-        If nifShape Is Nothing Then nifShape = ResolveNifShape(shape)
+        If nifShape Is Nothing Then nifShape = shape.RelatedNifShape
         Dim skin = ResolveSkin(shape, nifShape)
         If skin Is Nothing OrElse skin.Bones Is Nothing Then Return boneNames
 

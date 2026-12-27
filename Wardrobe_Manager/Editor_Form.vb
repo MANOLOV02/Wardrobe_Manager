@@ -18,6 +18,8 @@ Public Class Editor_Form
     Friend ReadOnly MaterialesGuardados As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
 
     Private _OriginalSlider As SliderSet_Class = Nothing
+    ''' <summary>ModelSpaceNormals of each shape's material when the project was opened: what Save compares with to warn.</summary>
+    Private _msnAlAbrir As New Dictionary(Of Shape_class, Boolean?)
     Private Last_BMP_Name As String = ""
     Private Last_BMP As Bitmap = Nothing
     Public Property Selected_Slider As SliderSet_Class = Nothing
@@ -120,11 +122,7 @@ Public Class Editor_Form
     ''' bindeado el PropertyGrid).</para></summary>
     Private Sub EpilogoHelper(shaderAntes As INiShader)
         If Not Object.ReferenceEquals(shaderAntes, Selected_Shape.RelatedNifShader) Then
-            ' ⛔ La clave es la MISMA expresion que usa el lector (Shape_class.RelatedMaterial):
-            ' BaseMaterials no tiene comparer, o sea case-SENSITIVE, mientras los caches de shape son
-            ' OrdinalIgnoreCase. Usar Nombre compilaria y dejaria el refresco en un no-op mudo.
-            Dim nif = Selected_Shape.ParentSliderSet.NIFContent
-            nif.BaseMaterials(Selected_Shape.RelatedNifShape.Name.String) = nif.GetRelatedMaterial(Selected_Shape.RelatedNifShape)
+            Selected_Shape.ParentSliderSet.NIFContent.ReleerMaterial(Selected_Shape.RelatedNifShape)
             If Not WM_RenderExtensions.GateMutantOn("ed10-block-not-noted") Then AnotarBloques()
             Lee_Materials()
         End If
@@ -1116,6 +1114,7 @@ Public Class Editor_Form
         ComboBoxSize.SelectedIndex = WM_Config.Current.Bodytipe
         Selected_size = EffectiveSize(WM_Config.Current.Bodytipe)
         Selected_Slider = clone
+        _msnAlAbrir = clone.Shapes.ToDictionary(Function(s) s, Function(s) s.RelatedMaterial?.material?.ModelSpaceNormals)
         ComboBoxPresets.Items.Clear()
         ComboBoxPoses.Items.Clear()
         ComboBoxPresets.Items.AddRange(WM_SliderPresets.Presets.Select(Function(pf) pf.Key).Order.ToArray)
@@ -1183,8 +1182,8 @@ Public Class Editor_Form
         _Editando = False
     End Sub
     Private Sub ComboBoxShapes_SelectedIndexChanged(sender As Object, e As EventArgs) Handles ComboBoxShapes.SelectedIndexChanged
-        Selected_Shape = Selected_Slider.Shapes.Where(Function(pf) pf.Nombre.Equals(ComboBoxShapes.SelectedItem.ToString, StringComparison.OrdinalIgnoreCase)).FirstOrDefault
-
+        ' By position: the list is Selected_Slider.Shapes, in order, and two of them can have one name.
+        Selected_Shape = Selected_Slider.Shapes(ComboBoxShapes.SelectedIndex)
 
         RenderCheckWeights.Checked = Selected_Shape.ShowWeight
         RenderCheckcolors.Checked = Selected_Shape.IR_Geometry.HasVertexColors
@@ -1691,22 +1690,19 @@ Public Class Editor_Form
         Try
             If Revisa_Material() Then
             ' Check if ModelSpaceNormals changed for any shape — warn user before saving
-            Dim msnChangedShapes As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-            If _OriginalSlider IsNot Nothing Then
-                For Each shap In Selected_Slider.Shapes
-                    Dim currentMSN = shap.RelatedMaterial?.material?.ModelSpaceNormals
-                    Dim originalShape = _OriginalSlider.Shapes.FirstOrDefault(Function(s) s.Nombre.Equals(shap.Nombre, StringComparison.OrdinalIgnoreCase))
-                    Dim originalMSN = originalShape?.RelatedMaterial?.material?.ModelSpaceNormals
-                    If currentMSN IsNot Nothing AndAlso originalMSN IsNot Nothing AndAlso currentMSN <> originalMSN Then
-                        msnChangedShapes.Add(shap.Nombre)
-                    End If
-                Next
-                If msnChangedShapes.Count > 0 Then
-                    If MsgBox("ModelSpaceNormals changed for " & msnChangedShapes.Count.ToString & " shape(s). " &
-                              "This affects how normals are stored in the NIF. Are you sure you want to save?",
-                              vbYesNo + vbExclamation, "ModelSpaceNormals Changed") = MsgBoxResult.No Then
-                        Exit Sub
-                    End If
+            Dim msnChangedShapes = 0
+            For Each shap In Selected_Slider.Shapes
+                Dim currentMSN = shap.RelatedMaterial?.material?.ModelSpaceNormals
+                Dim originalMSN As Boolean? = Nothing
+                If _msnAlAbrir.TryGetValue(shap, originalMSN) AndAlso currentMSN IsNot Nothing AndAlso originalMSN IsNot Nothing AndAlso currentMSN <> originalMSN Then
+                    msnChangedShapes += 1
+                End If
+            Next
+            If msnChangedShapes > 0 Then
+                If MsgBox("ModelSpaceNormals changed for " & msnChangedShapes.ToString & " shape(s). " &
+                          "This affects how normals are stored in the NIF. Are you sure you want to save?",
+                          vbYesNo + vbExclamation, "ModelSpaceNormals Changed") = MsgBoxResult.No Then
+                    Exit Sub
                 End If
             End If
 
@@ -1899,7 +1895,7 @@ Public Class Editor_Form
                 MsgBox("Must save materials modification in " + shap.Nombre + " first", vbOKOnly + vbCritical, "Error")
                 Return False
             End If
-            Selected_Slider.NIFContent.SetRelatedMaterial(shap.RelatedNifShape, shap.RelatedMaterial.path, shap.RelatedMaterial.material)
+            Selected_Slider.NIFContent.SetRelatedMaterial(shap.RelatedNifShape)
         Next
         Return True
     End Function
@@ -2440,7 +2436,21 @@ Public Class Editor_Form
         Return blocks(0)
     End Function
 
+    ''' <summary>Zap, Conform and Merge ask here before they write slider data of <paramref name="shape"/> (ShapeRenameHelper.OfrecerRenombre). A
+    ''' rename the user accepts stays, whatever the gesture does next: the list shows it and the project is marked as edited.</summary>
+    ''' <returns>The gesture can go on.</returns>
+    Private Function PuedeRecibirDatos(shape As Shape_class) As Boolean
+        Dim r = ShapeRenameHelper.OfrecerRenombre(shape, Selected_Slider)
+        If r.Renombrada Then
+            ' Text only, as the Rename button (ComboBoxItemHelper): the shape can be another than the selected one (Merge's target).
+            ComboBoxItemHelper.ReemplazarSinEvento(ComboBoxShapes, Selected_Slider.Shapes.IndexOf(shape), shape.Nombre, AddressOf ComboBoxShapes_SelectedIndexChanged)
+            Iniciado_Edit()
+        End If
+        Return r.Sigue
+    End Function
+
     Private Sub ZapInclude_Click(sender As Object, e As EventArgs) Handles ZapInclude.Click
+        If Not PuedeRecibirDatos(Selected_Shape) Then Exit Sub
         Iniciado_Edit()
         Dim VertsToInclude As New HashSet(Of Integer)
         VertsToInclude.UnionWith(Selected_Shape.MaskedVertices)
@@ -2536,6 +2546,7 @@ Public Class Editor_Form
     End Sub
 
     Private Sub ZapExclude_Click(sender As Object, e As EventArgs) Handles ZapExclude.Click
+        If Not PuedeRecibirDatos(Selected_Shape) Then Exit Sub
         Iniciado_Edit()
         Dim VertsToExclude As New HashSet(Of Integer)
         VertsToExclude.UnionWith(Selected_Shape.MaskedVertices)
@@ -2606,6 +2617,7 @@ Public Class Editor_Form
         Return SelectedZap.Datas.SelectMany(Function(pf) pf.RelatedOSDBlocks).SelectMany(Function(pf) pf.DataDiff).Select(Function(pq) CType(pq.Index, Integer))
     End Function
     Private Sub ButtonClearZap_Click(sender As Object, e As EventArgs) Handles ButtonClearZap.Click
+        If Not PuedeRecibirDatos(Selected_Shape) Then Exit Sub
         Iniciado_Edit()
         Dim VertsToExclude As New HashSet(Of Integer)
         VertsToExclude.UnionWith(Get_Zap_Verts)
@@ -3723,20 +3735,19 @@ Public Class Editor_Form
         Using frm As New MergeShapes_Form(Selected_Shape, Selected_Slider)
             If frm.ShowDialog(Me) <> DialogResult.OK Then Exit Sub
             Try
-                MergeShapesHelper.Merge(frm.TargetShape, frm.DonorShapes, Selected_Slider)
+                ' By position, before the merge takes them out of the project: two shapes can have one name.
+                Dim idxDonantes = frm.DonorShapes.Select(Function(d) Selected_Slider.Shapes.IndexOf(d)).OrderByDescending(Function(i) i).ToList()
+                If Not MergeShapesHelper.Merge(frm.TargetShape, frm.DonorShapes, Selected_Slider, AddressOf PuedeRecibirDatos) Then Exit Sub
                 ' Invalidate cached shape-slider lookups (morphs, OSD blocks changed by merge)
                 Selected_Slider.InvalidateShapeDataLookupCache()
                 Selected_Slider.RebuildShapeDataLookupCache()
                 ' Clear stale meshes immediately so the render timer can't draw removed donors (and the next render reloads)
                 EditPreviewControl.WM_RequestReload()
                 ' Remove donor entries from combobox
-                For Each donor In frm.DonorShapes
-                    Dim idx = ComboBoxShapes.Items.IndexOf(donor.Nombre)
-                    If idx >= 0 Then ComboBoxShapes.Items.RemoveAt(idx)
+                For Each idx In idxDonantes
+                    ComboBoxShapes.Items.RemoveAt(idx)
                 Next
-                ' If target changed name (it doesn't, but ensure selection is correct)
-                Dim targetIdx = ComboBoxShapes.Items.IndexOf(frm.TargetShape.Nombre)
-                If targetIdx >= 0 Then ComboBoxShapes.SelectedIndex = targetIdx
+                ComboBoxShapes.SelectedIndex = Selected_Slider.Shapes.IndexOf(frm.TargetShape)
                 ButtonRemoveSHape.Enabled = ComboBoxShapes.Items.Count > 1
                 ButtonRenameShape.Enabled = ComboBoxShapes.Items.Count > 0
                 _LastBonesSignature = ""
@@ -3782,6 +3793,7 @@ Public Class Editor_Form
             MsgBox("The project needs at least two shapes to conform (source + target).", vbInformation, "Conform Sliders")
             Exit Sub
         End If
+        If Not PuedeRecibirDatos(Selected_Shape) Then Exit Sub
         Using frm As New Conform_Form(Selected_Slider, Selected_Shape)
             AddHandler frm.Apply_Conformed, AddressOf ApplyConform
             frm.ShowDialog(Me)
