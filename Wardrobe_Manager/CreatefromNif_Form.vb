@@ -286,8 +286,7 @@ Public Class Create_from_Nif_Form
                     For Each shapeMorph In TriFileParese.ShapeMorphs
                         For Each morp In shapeMorph.Value
                             Dim esUv As Boolean = (morp.MorphType = FO4_Base_Library.TriMorphType.UV)
-                            Dim existente = selected_slider.Sliders.FirstOrDefault(
-                                Function(pf) pf.Nombre.Equals(morp.Name, StringComparison.OrdinalIgnoreCase))
+                            Dim existente = selected_slider.SliderConNombre(morp.Name)
                             If existente Is Nothing Then
                                 selected_slider.Sliders.Add(New Slider_class(morp.Name, selected_slider, morp.MorphType))
                                 selected_slider.NotifySlidersChanged()
@@ -306,7 +305,7 @@ Public Class Create_from_Nif_Form
                                 Logger.LogLazy(Function() $"[TRI2OSD] shape='{shapeMorph.Key}' morph='{morp.Name}': el .tri lo declara como posicion Y como uv; el modelo del .osp no admite las dos. Se conserva {If(existente.IsUV, "UV", "POSICION")} y se descarta {If(esUv, "UV", "POSICION")}.")
                                 Continue For
                             End If
-                            Dim slider = selected_slider.Sliders.First(Function(pf) pf.Nombre.Equals(morp.Name, StringComparison.OrdinalIgnoreCase))
+                            Dim slider = selected_slider.SliderConNombre(morp.Name)
                             Dim dat As Slider_Data_class
                             Dim datnombre = shapeMorph.Key.Replace(":", "_") + slider.Nombre
                             If Not slider.Datas.Any(Function(pf) pf.Nombre.Equals(datnombre, StringComparison.OrdinalIgnoreCase)) Then

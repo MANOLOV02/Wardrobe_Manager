@@ -3130,8 +3130,7 @@ Public Class Wardrobe_Manager_Form
     Private Sub CheckBox2_CheckedChanged(sender As Object, e As EventArgs) Handles SingleBoneCheck.CheckedChanged
         If _sincronizandoEspejosRender Then Exit Sub   ' ver OnRenderSettingsChanged
         If IsNothing(preview_Control) Then Exit Sub
-        preview_Control.Model.SingleBoneSkinning = SingleBoneCheck.Checked
-        Config_App.Current.Setting_SingleBoneSkinning = SingleBoneCheck.Checked
+        Config_App.Current.Setting_SingleBoneSkinning = SingleBoneCheck.Checked      ' the preview reads it (PreviewModel.SingleBoneSkinning)
         ComboBoxPoses.Enabled = Not SingleBoneCheck.Checked
         preview_Control.WM_RequestReload()
         RequestLeeShapes()

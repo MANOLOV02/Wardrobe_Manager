@@ -559,8 +559,7 @@ Public Class Editor_Form
         ' contra un catalogo que diga `Belly` no encontraba el slider y no se propagaba nada — en FO4
         ' con la vista en Big o Small eso dejaba la edicion sin llegar ni al preview ni al .nif.
         ' (El Ordinal de ApplyZapToggles es otra cosa: ahi replica el operator[] del canonico.)
-        Dim movido = Selected_Slider.Sliders.FirstOrDefault(
-            Function(x) String.Equals(x.Nombre, sliderName, StringComparison.OrdinalIgnoreCase))
+        Dim movido = Selected_Slider.SliderConNombre(sliderName)
         If movido Is Nothing Then Exit Sub
 
         ' `bZap && !bUV` — la guarda de la FASE 1 (BodySlideApp.cpp), que es la que decide con
@@ -1982,7 +1981,6 @@ Public Class Editor_Form
         EditPreviewControl.Dock = DockStyle.Fill
         EditPreviewControl.Intent.DrawEngineSkippedForEditing = True   ' editing the project's shapes and materials (C2 v3 L5)
         Panel1.Controls.Add(EditPreviewControl)
-        EditPreviewControl.Model.SingleBoneSkinning = Config_App.Current.Setting_SingleBoneSkinning
         EditPreviewControl.Model.RecalculateNormals = Config_App.Current.Setting_RecalculateNormals
 #If DEBUG Then
         ' WmMismaEscenaGate --ola7g [r2-8 box at open]: the Editor opens on the model's own value.
@@ -2350,8 +2348,9 @@ Public Class Editor_Form
         If Not ConfirmarDescarteDePreset() Then Exit Sub
         Dim nombre = InputBox("Zap name", "New Zap", "")
         If nombre = "" Then Exit Sub
-        If ListView2.Items.Find(nombre, False).Length > 0 Then
-            MsgBox("Zap already exists", vbCritical, "Error")
+        Dim otro = Selected_Slider.SliderConNombre(nombre)
+        If otro IsNot Nothing Then
+            MsgBox($"A slider named '{otro.Nombre}' already exists in the project. Choose another name.", vbCritical, "Error")
             Exit Sub
         End If
         Dim el = Selected_Slider.Nodo.OwnerDocument.CreateElement("Slider")
@@ -3011,6 +3010,7 @@ Public Class Editor_Form
     Private Sub SingleBoneCheck_CheckedChanged(sender As Object, e As EventArgs) Handles SingleBoneCheck.CheckedChanged
         EditPreviewControl.Model.SingleBoneSkinning = SingleBoneCheck.Checked
         ComboBoxPoses.Enabled = Not SingleBoneCheck.Checked
+        UPdate_Pose_Buttons()                                                        ' the bake buttons depend on the box
         EditPreviewControl.ForceRerender(RenderDirtyFlags.Shapes Or RenderDirtyFlags.Camera)
     End Sub
 
