@@ -78,11 +78,6 @@ Public Class Wardrobe_Manager_Form
                 Return IO.Path.Combine(WM_Config.BsPath, "PoseData")
             End Get
         End Property
-        Public Shared ReadOnly Property LooksMenuBSSliders As String
-            Get
-                Return IO.Path.Combine(Config_App.Current.FO4EDataPath, "F4SE\Plugins\F4EE\Sliders\CBBE.esp\sliders.json")
-            End Get
-        End Property
         Public Shared ReadOnly Property LooksMenuWMSliders As String
             Get
                 Return IO.Path.Combine(Config_App.Current.FO4EDataPath, "F4SE\Plugins\F4EE\Sliders\FO4WM_Manolo.esp\sliders.json")

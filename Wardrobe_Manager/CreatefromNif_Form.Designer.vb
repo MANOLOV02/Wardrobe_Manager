@@ -36,6 +36,7 @@ Partial Class Create_from_Nif_Form
         Panel1 = New Panel()
         TextBox1 = New TextBox()
         CheckBox1 = New CheckBox()
+        lblTriDeclarado = New Label()
         chkDirSkeleton = New CheckBox()
         chkAutoConvert = New CheckBox()
         ToolTip1 = New ToolTip(components)
@@ -93,6 +94,7 @@ Partial Class Create_from_Nif_Form
         ' 
         SplitContainer2.Panel2.Controls.Add(TextBox1)
         SplitContainer2.Panel2.Controls.Add(CheckBox1)
+        SplitContainer2.Panel2.Controls.Add(lblTriDeclarado)
         SplitContainer2.Panel2.Controls.Add(chkDirSkeleton)
         SplitContainer2.Panel2.Controls.Add(chkAutoConvert)
         SplitContainer2.Size = New Size(516, 582)
@@ -128,8 +130,18 @@ Partial Class Create_from_Nif_Form
         CheckBox1.Size = New Size(217, 19)
         CheckBox1.TabIndex = 0
         CheckBox1.Text = "Create sliders from .tri file if possible"
-        ToolTip1.SetToolTip(CheckBox1, "If a matching TRI file exists, import morph sliders from it when creating the project.")
+        ToolTip1.SetToolTip(CheckBox1, "Import morph sliders from the TRI file the NIF names or, when it names none, from the one beside it.")
         CheckBox1.UseVisualStyleBackColor = True
+        ' 
+        ' lblTriDeclarado
+        ' 
+        lblTriDeclarado.Anchor = AnchorStyles.Top Or AnchorStyles.Left Or AnchorStyles.Right
+        lblTriDeclarado.AutoEllipsis = True
+        lblTriDeclarado.Location = New Point(11, 40)
+        lblTriDeclarado.Name = "lblTriDeclarado"
+        lblTriDeclarado.Size = New Size(257, 19)
+        lblTriDeclarado.TabIndex = 4
+        lblTriDeclarado.Visible = False
         ' 
         ' chkDirSkeleton
         ' 
@@ -190,6 +202,7 @@ Partial Class Create_from_Nif_Form
     Friend WithEvents SplitContainer2 As SplitContainer
     Friend WithEvents Panel1 As Panel
     Friend WithEvents CheckBox1 As CheckBox
+    Friend WithEvents lblTriDeclarado As Label
     Friend WithEvents TextBox1 As TextBox
     Friend WithEvents ToolTip1 As ToolTip
     Friend WithEvents chkDirSkeleton As CheckBox

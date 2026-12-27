@@ -5,18 +5,16 @@ Imports Matrix3d = OpenTK.Mathematics.Matrix3d
 Imports Matrix4d = OpenTK.Mathematics.Matrix4d
 Imports Vector3d = OpenTK.Mathematics.Vector3d
 
-''' <summary>WHERE THE GAME DRAWS EACH VERTEX of a shape: the space in which Wardrobe Manager moves geometry between two shapes (merge) and
-''' compares them (conform). pre-S7 paso 14, decisions of the user of 16-dic (pre_s7\decisiones_usuario.md «16-dic (paso 14), referencia =
+''' <summary>WHERE EACH VERTEX of a shape IS DRAWN, by the game's own palettes, in the project's view: the space in which Wardrobe Manager moves
+''' geometry between two shapes (merge) and compares them (conform). pre-S7 paso 14, decisions of the user of 16-dic (pre_s7\decisiones_usuario.md «16-dic (paso 14), referencia =
 ''' juego»): the reference is the GAME, not BodySlide - what was transcribed of Outfit Studio (the median shape transform, nifly's 1e-4,
 ''' NiSkinData's global transform, the custom bone hung from its NIF parent, «apply the shape transform to both and clear it») is gone.
 '''
 ''' <para><b>The drawn position of a vertex.</b> The engine draws a skinned vertex with the PALETTE of each of its bones, which it copies
 ''' as is to the shader (Fallout 4 0x14182E190, Skyrim SE 0x141015800): <c>Σ w · palette(bone)</c> applied to the vertex, with the weights the
-''' game reads (<c>SkinningHelper.PielQueDibujaElJuego</c>). Each bone's world is the one the biped gives it when it puts the piece on the
-''' actor (<c>SkinningHelper.PaletasDelJuego</c>: a skeleton bone by name; one the skeleton does not have, hung at [biped+8] with its local and
-''' its subtree, Fallout 4 0x14035F9B3..9C8, Skyrim SE 0x14021D810..81E; one the game does not hang - a Skyrim SE physics bone, a shape the
-''' biped leaves out - at its file position, as the view draws it). The rig is the chosen skeleton (<c>RigElegido</c>), its [biped+8] the node
-''' «Root» / «NPC Root [Root]» (<c>GameAttachLaw.NodoDelBipedDelRig</c>). A shape without skin is drawn where the view draws it
+''' game reads (<c>SkinningHelper.PielQueDibujaElJuego</c>). A project is a loose piece (user decision of 26-dec-2026: nothing of
+''' it says that an actor wears it), so each bone's world is the one the view draws it with (<c>SkinningHelper.PaletasDelJuego</c>): the bone of
+''' that name of the chosen skeleton (<c>RigElegido</c>), else the file's. A shape without skin is drawn where the view draws it
 ''' (<c>SkinningHelper.MundoDibujado</c>: its chain with its NiTransformControllers at rest).</para>
 '''
 ''' <para><b>Moving geometry.</b> A vertex goes from one shape to another through the drawn space: from where the game draws it in the
@@ -113,23 +111,19 @@ Public NotInheritable Class EspacioDeShape
         Return Mezcla(e.Influencias(i), AddressOf e.Paleta)
     End Function
 
-    ''' <summary>The chosen rig (SkeletonInstance.Default, the one seat that decides the skeleton: LoadFromConfig) with its [biped+8] written
-    ''' (GameAttachLaw.NodoDelBipedDelRig: «Root» / «NPC Root [Root]», else the file's root); Nothing with no loadable skeleton (the empty
-    ''' configuration): every bone is then drawn at its file position.</summary>
+    ''' <summary>The chosen rig (SkeletonInstance.Default, the one seat that decides the skeleton: LoadFromConfig); Nothing with no loadable
+    ''' skeleton (the empty configuration): every bone is then drawn at its file position.</summary>
     Private Shared Function RigElegido() As SkeletonInstance
         If Not SkeletonInstance.Default.HasSkeleton Then SkeletonInstance.Default.LoadFromConfig(False, False)
-        If Not SkeletonInstance.Default.HasSkeleton Then Return Nothing
-        SkeletonInstance.Default.NodoDelBiped = GameAttachLaw.NodoDelBipedDelRig(SkeletonInstance.Default)
-        Return SkeletonInstance.Default
+        Return If(SkeletonInstance.Default.HasSkeleton, SkeletonInstance.Default, Nothing)
     End Function
 
-    ''' <summary>The drawn space of each given shape of one sliderSet (its NIF goes to the biped as one piece: the order of the mount
-    ''' matters for the bones the skeleton does not have).</summary>
+    ''' <summary>The drawn space of each given shape of one sliderSet.</summary>
     Public Shared Function EspaciosDibujados(shapes As IEnumerable(Of Shape_class), sliderSet As SliderSet_Class) As Dictionary(Of Shape_class, EspacioDibujado)
         Dim r As New Dictionary(Of Shape_class, EspacioDibujado)(ReferenceEqualityComparer.Instance)
         Dim nif = sliderSet?.NIFContent
         If nif Is Nothing Then Return r
-        Dim paletas = SkinningHelper.PaletasDelJuego(nif, RigElegido(), Config_App.Current?.FO4EDataPath)
+        Dim paletas = SkinningHelper.PaletasDelJuego(nif, RigElegido())
         For Each s In shapes
             Dim ns = s?.RelatedNifShape
             If ns Is Nothing Then Continue For

@@ -314,12 +314,15 @@ Public NotInheritable Class ShapeRenameHelper
         Return New ResultadoRename With {.Identidad = id, .Datos = d.Datos, .ExternosCopiados = d.Externos, .CompartidosCopiados = d.Compartidos}
     End Function
 
-    ''' <summary>Un nombre para una shape de <paramref name="ss"/> que comparte el suyo: además de libre en el proyecto y en el NIF
-    ''' (<see cref="SliderSet_Class.ShapeNameFree"/>), sin nodo que lo lleve, porque el motor busca un objeto por nombre entre nodos y shapes
-    ''' (GetObjectByName, FO4 0x1416BEEB0).</summary>
-    Private Shared Function NombrePropioLibre(ss As SliderSet_Class, nombre As String) As Boolean
-        Return ss.ShapeNameFree(nombre) AndAlso
-            Not ss.NIFContent.Blocks.OfType(Of NiflySharp.Blocks.NiNode)().Any(Function(n) String.Equals(n.Name?.String, nombre, StringComparison.OrdinalIgnoreCase))
+    ''' <summary>Los nombres que no puede tomar una shape de <paramref name="ss"/> que comparte el suyo, en una pasada: los del proyecto y los de las
+    ''' shapes del NIF (<see cref="SliderSet_Class.ShapeNamesInUse"/>), y los de los nodos, porque el motor busca un objeto por nombre entre
+    ''' nodos y shapes (GetObjectByName, FO4 0x1416BEEB0).</summary>
+    Private Shared Function NombresEnUso(ss As SliderSet_Class) As HashSet(Of String)
+        Dim r As New HashSet(Of String)(ss.ShapeNamesInUse(), StringComparer.OrdinalIgnoreCase)
+        For Each n In ss.NIFContent.Blocks.OfType(Of NiflySharp.Blocks.NiNode)()
+            If n.Name?.String IsNot Nothing Then r.Add(n.Name.String)
+        Next
+        Return r
     End Function
 
     ''' <summary>⛔ SEDE ÚNICA de lo que hacen zap, Conform y Merge antes de escribir datos de slider en una shape de un proyecto que trae nombres
@@ -328,7 +331,8 @@ Public NotInheritable Class ShapeRenameHelper
     ''' <returns>Sigue: el gesto puede seguir. Renombrada: aceptado y hecho (el llamador actualiza su lista y marca la edición).</returns>
     Public Shared Function OfrecerRenombre(shape As Shape_class, ss As SliderSet_Class) As (Sigue As Boolean, Renombrada As Boolean)
         If shape.SusDatosPorNombre OrElse ss.Sliders.Count = 0 Then Return (True, False)
-        Dim nuevo = SliderSet_Class.PrimerNombreLibre(shape.Nombre, 1, Function(n) NombrePropioLibre(ss, n))
+        Dim enUso = NombresEnUso(ss)
+        Dim nuevo = SliderSet_Class.PrimerNombreLibre(shape.Nombre, 1, Function(n) Not enUso.Contains(n))
         Dim motivo = MotivoParaNoRenombrar(shape, ss, nuevo)
         If motivo IsNot Nothing Then
             MsgBox(motivo, vbOKOnly + vbExclamation, "Rename shape")
@@ -343,24 +347,26 @@ Public NotInheritable Class ShapeRenameHelper
     ''' <summary>Create from NIF, sobre el NIF recién leído y antes de convertirlo y de crear las filas del proyecto (el .osp, el .osd y el .tri
     ''' identifican una shape por nombre): cada shape que toma el cargador (<see cref="Nifcontent_Class_Manolo.TakesShape"/>) queda con un nombre
     ''' propio. En cada grupo del mismo nombre la primera lo conserva y las demás toman nombre_1, nombre_2…; las que no tienen nombre,
-    ''' Shape_0, Shape_1… (la convención de SceneNifExporter): el primero libre (<see cref="NombrePropioLibre"/>) que no sea una clave del .tri, que le
+    ''' Shape_0, Shape_1… (la convención de SceneNifExporter): el primero que no esté en uso (<see cref="NombresEnUso"/>) ni sea una clave del .tri, que le
     ''' daría morphs que no son suyos.
     ''' <para>Va antes de Optimize porque la conversión de LE llama a RenameDuplicateShapes de NiflySharp, que no sabe de secuencias ni de .tri.</para></summary>
     ''' <returns>Por nombre repetido, los nombres con que quedaron sus shapes, en orden de bloque. Vacío si no había repetidas.</returns>
     Public Shared Function NombrarAlCrear(ss As SliderSet_Class, clavesDelTri As IEnumerable(Of String)) As Dictionary(Of String, List(Of String))
         Dim nif = ss.NIFContent
-        Dim delTri As New HashSet(Of String)(clavesDelTri, StringComparer.OrdinalIgnoreCase)
-        Dim libre = Function(n As String) NombrePropioLibre(ss, n) AndAlso Not delTri.Contains(n)
+        Dim enUso = NombresEnUso(ss)
+        enUso.UnionWith(clavesDelTri)
+        Dim libre = Function(n As String) enUso.Add(n)      ' el que toma una shape queda en uso para las que siguen
         Dim tomadas = nif.NifShapes.Where(Function(s) s IsNot Nothing AndAlso nif.TakesShape(s)).ToList()
         Dim repetidas As New Dictionary(Of String, List(Of String))(StringComparer.OrdinalIgnoreCase)
         For Each grupo In tomadas.GroupBy(Function(s) If(s.Name?.String, ""), StringComparer.OrdinalIgnoreCase)
+            Dim indice = If(grupo.Key = "", 0, 1)
             If grupo.Key = "" Then
                 For Each s In grupo
-                    nif.RenombrarShapeConAnimacion(s, SliderSet_Class.PrimerNombreLibre("Shape", 0, libre))
+                    nif.RenombrarShapeConAnimacion(s, SliderSet_Class.PrimerNombreLibre("Shape", indice, libre))
                 Next
             ElseIf grupo.Count() > 1 Then
                 For Each s In grupo.Skip(1)
-                    nif.RenombrarShapeConAnimacion(s, SliderSet_Class.PrimerNombreLibre(s.Name.String, 1, libre))
+                    nif.RenombrarShapeConAnimacion(s, SliderSet_Class.PrimerNombreLibre(s.Name.String, indice, libre))
                 Next
                 repetidas.Add(grupo.Key, grupo.Select(Function(s) s.Name.String).ToList())
             End If

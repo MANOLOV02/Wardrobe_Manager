@@ -3258,42 +3258,52 @@ Public Class SliderSet_Class
     ' its .osp node and its NIF block stay, so its name is in use. Outfit Studio checks a new name against the NIF's shape names
     ' (workNif.GetShapeNames, OutfitProject.cpp:2477-2483, cited at MotivoNombreInvalido).
 
-    ''' <summary>A shape of the project, taken or set aside, other than <paramref name="excepto"/>, has <paramref name="nombre"/>
-    ''' as its name or its target (OrdinalIgnoreCase: how the app's caches resolve a shape).</summary>
-    Public Function ShapeNameInProject(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
+    ''' <summary>The names and targets of the project's shapes, taken or set aside, other than <paramref name="excepto"/>.</summary>
+    Private Function NamesInProject(excepto As Shape_class) As IEnumerable(Of String)
+        Dim suyas As IEnumerable(Of Shape_class) = ProjectShapes()
 #If DEBUG Then
         ' Ola 7g tester (WmMismaEscenaGate --ola7g, case 12): the set-aside shapes left out (Shapes only, as before the 7g).
-        If WM_RenderExtensions.GateMutantOn("g7-project-no-untaken") Then
-            Return Shapes.Any(Function(x) x IsNot excepto AndAlso
-                (x.Nombre.Equals(nombre, StringComparison.OrdinalIgnoreCase) OrElse x.Target.Equals(nombre, StringComparison.OrdinalIgnoreCase)))
-        End If
+        If WM_RenderExtensions.GateMutantOn("g7-project-no-untaken") Then suyas = Shapes
 #End If
-        Return ProjectShapes().Any(Function(x) x IsNot excepto AndAlso
-            (x.Nombre.Equals(nombre, StringComparison.OrdinalIgnoreCase) OrElse x.Target.Equals(nombre, StringComparison.OrdinalIgnoreCase)))
+        Return suyas.Where(Function(x) x IsNot excepto).SelectMany(Function(x) {x.Nombre, x.Target})
     End Function
 
-    ''' <summary>A shape block of the NIF - also one its .osp does not list - is named <paramref name="nombre"/>
-    ''' (OrdinalIgnoreCase). <paramref name="excepto"/>'s own name is free for it: the blocks of that name are its own (a set-aside
-    ''' shape's are every block of its name, NifBlocksOf; a name a taken and an untaken block share is the taken shape's,
+    ''' <summary>The names of the NIF's shape blocks - also one its .osp does not list. <paramref name="excepto"/>'s own name is free for it: the blocks of that
+    ''' name are its own (a set-aside shape's are every block of its name, NifBlocksOf; a name a taken and an untaken block share is the taken shape's,
     ''' NifShapesByLoaderLaw), so a rename that only changes case is valid.</summary>
-    Public Function ShapeNameInNif(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
-        If NIFContent Is Nothing Then Return False
+    Private Function NamesInNif(excepto As Shape_class) As IEnumerable(Of String)
+        If NIFContent Is Nothing Then Return Enumerable.Empty(Of String)()
+        Dim bloques = NIFContent.NifShapes.Where(Function(b) b?.Name?.String IsNot Nothing)
 #If DEBUG Then
         ' Ola 7g tester (WmMismaEscenaGate --ola7g, cases 13 and 15): HEAD's rule (MotivoNombreInvalido's nifPropia) - only the
         ' shape's own TAKEN block is free for it; a block of its name that it does not resolve to (the untaken twin) counts.
         If WM_RenderExtensions.GateMutantOn("g7-nif-identity-only") Then
             Dim propio = excepto?.RelatedNifShape
-            Return NIFContent.NifShapes.Any(Function(b) b IsNot Nothing AndAlso b IsNot propio AndAlso String.Equals(b.Name?.String, nombre, StringComparison.OrdinalIgnoreCase))
+            Return bloques.Where(Function(b) b IsNot propio).Select(Function(b) b.Name.String)
         End If
 #End If
-        If excepto IsNot Nothing AndAlso String.Equals(nombre, excepto.Nombre, StringComparison.OrdinalIgnoreCase) Then Return False
-        Return NIFContent.NifShapes.Any(Function(b) b IsNot Nothing AndAlso String.Equals(b.Name?.String, nombre, StringComparison.OrdinalIgnoreCase))
+        Return bloques.Select(Function(b) b.Name.String).Where(Function(n) excepto Is Nothing OrElse Not String.Equals(n, excepto.Nombre, StringComparison.OrdinalIgnoreCase))
     End Function
 
-    ''' <summary>No shape of the project and no shape block of the NIF has <paramref name="nombre"/> (but
-    ''' <paramref name="excepto"/>, see ShapeNameInProject / ShapeNameInNif).</summary>
+    ''' <summary>THE NAMES IN USE: every name a shape cannot take, but <paramref name="excepto"/>'s own. To look up one, <see cref="ShapeNameFree"/>; to look up
+    ''' many, a set of them (ShapeRenameHelper.NombresEnUso). Compared OrdinalIgnoreCase: how the app's caches resolve a shape.</summary>
+    Public Function ShapeNamesInUse(Optional excepto As Shape_class = Nothing) As IEnumerable(Of String)
+        Return NamesInProject(excepto).Concat(NamesInNif(excepto))
+    End Function
+
+    ''' <summary>A shape of the project other than <paramref name="excepto"/> has <paramref name="nombre"/> as its name or its target.</summary>
+    Public Function ShapeNameInProject(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
+        Return NamesInProject(excepto).Contains(nombre, StringComparer.OrdinalIgnoreCase)
+    End Function
+
+    ''' <summary>A shape block of the NIF, not <paramref name="excepto"/>'s own, is named <paramref name="nombre"/>.</summary>
+    Public Function ShapeNameInNif(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
+        Return NamesInNif(excepto).Contains(nombre, StringComparer.OrdinalIgnoreCase)
+    End Function
+
+    ''' <summary>No shape of the project and no shape block of the NIF has <paramref name="nombre"/>, but <paramref name="excepto"/>.</summary>
     Public Function ShapeNameFree(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
-        Return Not ShapeNameInProject(nombre, excepto) AndAlso Not ShapeNameInNif(nombre, excepto)
+        Return Not ShapeNamesInUse(excepto).Contains(nombre, StringComparer.OrdinalIgnoreCase)
     End Function
 
     ''' <summary>Ola 7e round 5 (r19k-03): ONE walk of the NIF's shape blocks by the loader's law (Nifcontent_Class_Manolo.TakesShape),
@@ -3742,18 +3752,30 @@ Public Class SliderSet_Class
     ''' <summary>Efectivo GARANTIZADO, sin depender de que la shapedata esté cargada. Hace falta
     ''' porque la lista descarga cada sliderset justo después de cargarlo y UnloadShapeData pone el
     ''' campo en 0: quien leía el campo crudo (el build interno) horneaba 0 y BORRABA los tacones.
-    ''' Resuelve por sidecar primero — no necesita el NIF — y sólo carga shapedata si el juego lo
-    ''' exige (SSE, donde el valor vive dentro del NIF fuente).</summary>
+    ''' Resuelve por sidecar primero — no necesita el NIF — y, si no hay, carga la shapedata, que resuelve
+    ''' con la función completa (<see cref="ReadhighHeel"/>) en los dos juegos: en Skyrim el valor vive en
+    ''' el NIF fuente y en Fallout 4 puede estar en ese NIF, en los json o en un .txt.</summary>
     Public Function ResolveEffectiveHighHeel(Optional context As ProjectLoadContext = Nothing) As Double
         If ShapeDataLoaded Then Return HighHeelHeight
         Dim v As Double
-        If HighHeels.TryReadHeightFile(HighHeelSidecarPath, v) Then Return v
-        Dim legacy As String = HighHeelSidecarLegacyPath
-        If legacy.Length > 0 AndAlso HighHeels.TryReadHeightFile(legacy, v) Then Return v
-        If Config_App.Current.Game = Config_App.Game_Enum.Fallout4 Then Return DetectHighHeelFromHHSRegistry()
+        If LeerSidecarDeTacones(v) Then Return v
+#If DEBUG Then
+        ' WmMismaEscenaGate --mode repeated-names [heels build]: the height by the json alone, as it was
+        If WM_RenderExtensions.GateMutantOn("wm-heels-unloaded") Then
+            HighHeels.Registry.TryGet(IO.Path.GetRelativePath(Directorios.Fallout4data, OutputFullPathBase & ".nif"), v)
+            Return v
+        End If
+#End If
         Dim self As SliderSet_Class = Me
         If OSP_Project_Class.Load_and_Check_Shapedata(self, context) Then Return HighHeelHeight
         Return 0
+    End Function
+
+    ''' <summary>La altura AUTORIZADA: el sidecar .hht del proyecto (el canónico, y si no el del path histórico). False si no hay ninguno.</summary>
+    Private Function LeerSidecarDeTacones(ByRef altura As Double) As Boolean
+        If HighHeels.TryReadHeightFile(HighHeelSidecarPath, altura) Then Return True
+        Dim legacy As String = HighHeelSidecarLegacyPath
+        Return legacy.Length > 0 AndAlso HighHeels.TryReadHeightFile(legacy, altura)
     End Function
 
     ''' <summary>Los DOS campos que el canónico mantiene por slider. <c>NaN</c> = el campo quedó en el
@@ -4297,62 +4319,22 @@ Public Class SliderSet_Class
     '''  1) AUTORIZADO — el sidecar .hht del proyecto (canónico, y el path histórico como fallback).
     '''     Si existe, es la verdad, INCLUIDO "Height=0": así un proyecto puede afirmar "no tiene
     '''     tacones" en vez de volver a caer en la autodetección en cada carga.
-    '''  2) DETECCIÓN (import de lo que trajo el mod) — game-gated, y NUNCA lee artefactos de
-    '''     SALIDA de WM: ese bucle salida→entrada era el que resucitaba un 0 recién grabado.</summary>
+    '''  2) DETECCIÓN (import de lo que trajo el mod) — lo que el plugin del juego lee para la malla que construye el proyecto.</summary>
     ''' <param name="nif">The NIF to detect from; Nothing = the project's own (NIFContent).</param>
     Public Sub ReadhighHeel(Optional nif As Nifcontent_Class_Manolo = Nothing)
-        Dim authored As Double
-        If HighHeels.TryReadHeightFile(HighHeelSidecarPath, authored) Then
-            HighHeelHeight = authored
-            HighHeelAuthored = True
-            Exit Sub
-        End If
-        Dim legacy As String = HighHeelSidecarLegacyPath
-        If legacy.Length > 0 AndAlso HighHeels.TryReadHeightFile(legacy, authored) Then
-            HighHeelHeight = authored
-            HighHeelAuthored = True
-            Exit Sub
-        End If
-
-        HighHeelAuthored = False
-        HighHeelHeight = DetectHighHeel(If(nif, NIFContent))
+        Dim v As Double
+        HighHeelAuthored = LeerSidecarDeTacones(v)
+        HighHeelHeight = If(HighHeelAuthored, v, DetectHighHeel(If(nif, NIFContent)))
     End Sub
-    ''' <summary>Import automático desde lo que trajo el mod. FO4: el registro del plugin HHS
-    ''' (config del juego). SSE: el HH_OFFSET del NIF FUENTE. En ningún caso el NIF ni el .txt de
-    ''' SALIDA, que son artefactos que escribe WM.</summary>
+    ''' <summary>Import automático desde lo que trajo el mod, con la ley única de las dos apps (<see cref="HighHeels.ForInstalledMesh"/>).
+    ''' SSE: el HH_OFFSET del NIF FUENTE. FO4: lo que HHS lee para la malla de salida —json, extra data del NIF (el fuente, que es
+    ''' el que se construye), .txt de al lado y .txt de la carpeta del plugin—.
+    ''' <para>El .txt de al lado está en el path de salida: puede ser el que shipeó el mod o el que escribió WM. Es un IMPORT, y sólo se
+    ''' consulta cuando el proyecto NO tiene sidecar: un 0 explícito se escribe como "Height=0" y gana antes de llegar acá, así que
+    ''' no puede resucitar.</para>
+    ''' <para>Límite: si el juego toma la altura de un json o de la extra data, el .txt que escribe el build no la cambia.</para></summary>
     Private Function DetectHighHeel(nif As Nifcontent_Class_Manolo) As Double
-        Select Case Config_App.Current.Game
-            Case Config_App.Game_Enum.Fallout4
-                Dim v As Double = DetectHighHeelFromHHSRegistry()
-                If v <> 0 Then Return v
-                ' Último recurso: el .txt que hay en el path de salida. Sigue siendo un IMPORT y sólo
-                ' se consulta cuando el proyecto NO tiene sidecar: con el bit de autorizado, un 0
-                ' explícito se escribe como "Height=0" y GANA acá arriba, así que esto ya no puede
-                ' resucitarlo — que era el bucle salida→entrada real. Se mantiene porque para un
-                ' proyecto adoptado de un mod ese .txt es el dato que shipeó el mod, y quitarlo
-                ' dejaba en 0 silencioso a todo proyecto cuya única evidencia era ese archivo.
-                HighHeels.TryReadHeightFile(Me.OutputFullPathBase & ".txt", v)
-                Return v
-            Case Config_App.Game_Enum.Skyrim
-                Return DetectHighHeelFromNif(nif)
-        End Select
-        Return 0
-    End Function
-    ''' <summary>Match del registro HHS ANCLADO a frontera de separador. El match viejo era un
-    ''' EndsWith crudo y las keys que salen de los .txt de la carpeta del plugin son sólo el
-    ''' basename, así que una key "body.nif" le asignaba tacones a "...\femalebody.nif". Gana la
-    ''' key más larga (la más específica). El formato real de HHS sigue SIN VERIFICAR.</summary>
-    Private Function DetectHighHeelFromHHSRegistry() As Double
-        Return HighHeels.Registry.Match(Me.OutputFullPathBase & ".nif")
-    End Function
-    ''' <summary>HH_OFFSET tal como lo resuelve el motor: el PRIMERO del recorrido (la raíz antes
-    ''' que los hijos), NO el máximo. Verificado en skee/RaceMenu: SkeletonExtender.cpp usa
-    ''' FindExtraData, que es VisitObjects cortando en el primer hit, y mete el float en la pos Z
-    ''' del nodo "NPC". El máximo viejo mentía cuando un NIF traía dos HH_OFFSET distintos e
-    ''' ignoraba el de la RAÍZ (sólo miraba shapes). Y `Dim maxhh = 0` inferÍa INTEGER — el proyecto
-    ''' no fija OptionStrict/OptionInfer — así que un 3,7 del mod se leía 3 y se re-horneaba como 4.</summary>
-    Private Shared Function DetectHighHeelFromNif(nif As Nifcontent_Class_Manolo) As Double
-        Return HighHeels.HhOffsetOf(nif)
+        Return HighHeels.ForInstalledMesh(IO.Path.GetRelativePath(Directorios.Fallout4data, OutputFullPathBase & ".nif"), nif)
     End Function
     ''' <summary>
     ''' ¿Este sliderSet se construye en DOS pesos (<c>_0</c>/<c>_1</c>) o en uno solo?
@@ -4621,12 +4603,13 @@ Public Class SliderSet_Class
         Return If(ShapeNameFree(Prueba), Prueba, PrimerNombreLibre(Prueba, 0, Function(n) ShapeNameFree(n)))
     End Function
 
-    ''' <summary>The first of <paramref name="nombre"/>_n, n from <paramref name="indice"/> up, that <paramref name="libre"/> takes.</summary>
-    Friend Shared Function PrimerNombreLibre(nombre As String, indice As Integer, libre As Func(Of String, Boolean)) As String
+    ''' <summary>The first of <paramref name="nombre"/>_n, n from <paramref name="indice"/> up, that <paramref name="libre"/> takes. Leaves in
+    ''' <paramref name="indice"/> the one after it: who names several of one base goes on from there instead of trying the taken ones again.</summary>
+    Friend Shared Function PrimerNombreLibre(nombre As String, ByRef indice As Integer, libre As Func(Of String, Boolean)) As String
         Do
             Dim candidato = nombre & "_" & indice.ToString(CultureInfo.InvariantCulture)
-            If libre(candidato) Then Return candidato
             indice += 1
+            If libre(candidato) Then Return candidato
         Loop
     End Function
     ''' <summary>Nombre de dato libre: ningun &lt;Data&gt; lo usa en su texto Y ningun bloque del .osd local se llama asi (un
@@ -5402,7 +5385,7 @@ Public Class Shape_class
         End Get
     End Property
 
-    ''' <summary>Ver <see cref="IRenderableShape.OccluderConDispositivo"/>. WM previsualiza una prenda SIN
+    ''' <summary>Ver <see cref="IRenderableShape.OccluderConDispositivo"/>. WM previsualiza una pieza suelta, SIN
     ''' actor: no hay tabla de biped, así que el slot occluder está vacío y el estado del motor con los dos
     ''' punteros nulos es False. S5 F4.4: en la vista suelta el resolver de la puesta no corre (SegmentVisibilityLaw).</summary>
     Public Property OccluderConDispositivo As Boolean = False Implements IRenderableShape.OccluderConDispositivo
@@ -5415,16 +5398,15 @@ Public Class Shape_class
     ''' <summary>Ola SSE S6 3.5b (IRenderableShape.EngineDynamicLoad): a project shape is loose (the biped puts nothing on): always Nothing.</summary>
     Public Property EngineDynamicLoad As Boolean? Implements IRenderableShape.EngineDynamicLoad
 
-    ''' <summary>Ver <see cref="IRenderableShape.OccluderSlotMask"/>. WM previsualiza una prenda SIN actor: no hay RACE de la que leer el
+    ''' <summary>Ver <see cref="IRenderableShape.OccluderSlotMask"/>. WM previsualiza una pieza suelta, SIN actor: no hay RACE de la que leer el
     ''' campo, asi que vale 0 (la raza no reserva ninguno). S5 F4.4 (P-1, decision del usuario 14-nov-2026; fo4_suelta_re 1.3): el juego no
     ''' oculta NINGUN segmento de una pieza suelta - tampoco el 160 del antebrazo -, asi que WM dibuja el 60 y el 160 (antes este valor era
     ''' <c>BipedSlots.SlotBitPipboy</c> y ocultaba el 160 de 137 NIF del corpus, fo4_suelta_re 3). La vista suelta no corre el resolver de la
     ''' puesta (SegmentVisibilityLaw, Not GameAttachLaw.IsActorPiece: rev-109).</summary>
     Public Property OccluderSlotMask As UInteger = 0UI Implements IRenderableShape.OccluderSlotMask
 
-    ''' <summary>Ver <see cref="IRenderableShape.OcclusionAsWornItem"/>. WM se queda en el camino de head
-    ''' part (False): sin actor no hay dueño de slot contra el cual comparar, así que ninguna partición
-    ''' puede desaparecer por "nadie ocupa su slot".</summary>
+    ''' <summary>Ver <see cref="IRenderableShape.OcclusionAsWornItem"/>. Nadie la lleva puesta (False): sin actor no hay dueño de slot
+    ''' contra el cual comparar, así que ninguna partición puede desaparecer por "nadie ocupa su slot".</summary>
     Public Property OcclusionAsWornItem As Boolean = False Implements IRenderableShape.OcclusionAsWornItem
 
     Public Property Nodo As XmlNode
@@ -5728,13 +5710,11 @@ Public Class Shape_class
         End Set
     End Property
 
-    Private _gameAttach As GameAttachKind = GameAttachKind.BipedWorn
-    ''' <summary>Ola 7b, see <see cref="IRenderableShape.GameAttach"/>: a project shape builds an outfit piece, the model of an ARMA the game
-    ''' puts on through the biped (BipedWorn: the host's declared path); the project's source NIF decides a Fallout 4 *_faceBones.nif
-    ''' (GameAttachLaw.Resolve). S5 F7f (user decision D-S5-19 of 23-nov-2026, "Wardrobe Manager siempre como el archivo, tambien con la
-    ''' prenda sobre el cuerpo del preset"): the piece is LOOSE (ActorAssembly Loose: no actor puts it on), so no worn law applies
-    ''' (GameAttachLaw.IsActorPiece, the one trigger); the declared path only gives Q1's notice of the shapes the biped would leave out when
-    ''' worn (GameAttachLaw.LooseAttachNoticeOf) - a loose piece no host declares worn (Nif Explorer, the selectors) gets none.</summary>
+    Private _gameAttach As GameAttachKind = GameAttachKind.Unknown
+    ''' <summary>Ola 7b, see <see cref="IRenderableShape.GameAttach"/>: Unknown. A project is a NIF and its sliders: nothing in it says how the game
+    ''' uses the model (clothing, a body, an object), and Wardrobe Manager does not guess it (user decision D-S5-19 of 23-nov-2026: "Todo lo que
+    ''' asuma que es ropa, no lo hagas. Es como el archivo"). The piece is loose (ActorAssembly) and drawn as its file. The project's source NIF
+    ''' still decides a Fallout 4 *_faceBones.nif (GameAttachLaw.Resolve).</summary>
     Public Property GameAttach As GameAttachKind Implements IRenderableShape.GameAttach
         Get
             Return GameAttachLaw.Resolve(ParentSliderSet?.SourceFileFullPath, IR_NifContent, _gameAttach)
