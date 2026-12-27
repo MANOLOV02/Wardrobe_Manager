@@ -317,7 +317,7 @@ Partial Class Config_Form
         ButtonAutoSkeleton.Size = New Size(53, 23)
         ButtonAutoSkeleton.TabIndex = 15
         ButtonAutoSkeleton.Text = "Auto"
-        ToolTip1.SetToolTip(ButtonAutoSkeleton, "Go back to the skeleton that ships with BodySlide, which is this app's default and lives outside the game's Data folder.")
+        ToolTip1.SetToolTip(ButtonAutoSkeleton, "Go back to the game's own skeleton, this app's default.")
         ButtonAutoSkeleton.UseVisualStyleBackColor = True
         ' 
         ' Label6

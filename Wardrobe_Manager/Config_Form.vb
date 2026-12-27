@@ -680,11 +680,20 @@ Public Class Config_Form
         etiqueta.ImageKey = If(ok, "AgtActionSuccess", "Cancel")
     End Sub
 
+    ''' <summary>The skeleton's row: tick or cross, or neither while it is not known (the files loaded are still the other game's), with the reason in
+    ''' the label.</summary>
+    Private Sub MostrarEsqueleto()
+        Dim estado = Config_App.SkeletonState()
+        Label6.Text = If(estado.HasValue, "Skeleton path", "Skeleton path (checked on close)")
+        ToolTip1.SetToolTip(Label6, If(estado.HasValue, "", "The files of this game are not loaded yet. The skeleton is checked when this window closes and they are loaded."))
+        If estado.HasValue Then Tick(Label6, estado.Value) Else Label6.ImageKey = ""
+    End Sub
+
     Private Function Check_Folders() As Boolean
         Tick(Label1, Config_App.Check_FOFolder)
         Tick(Label2, WM_Config.Check_BSFolder)
         Tick(Label3, WM_Config.Check_OsFolder)
-        Tick(Label6, Config_App.Check_Skeleton)
+        MostrarEsqueleto()
 
         Dim folderschek As Boolean = Config_App.Check_FOFolder And WM_Config.Check_BSFolder And WM_Config.Check_OsFolder
         If folderschek Then
@@ -714,37 +723,64 @@ Public Class Config_Form
     End Function
 
     Private Sub Button1_Click(sender As Object, e As EventArgs) Handles Button1.Click
-        Dim result = Search_exe(IO.Path.GetDirectoryName(TextBox1.Text))
-        If String.IsNullOrEmpty(result) Then Return
-        Config_App.Current.FO4ExePath = result
+        Dim result = Search_exe(Config_App.FolderToBrowseExe(TextBox1.Text))
+        If Not String.IsNullOrEmpty(result) Then ElegirElExe(result)
+    End Sub
+
+    ''' <summary>The executable the user picked with the button. The paths in use are noted first: the picked one can be the one in use, or one this window
+    ''' comes back to.</summary>
+    Private Sub ElegirElExe(exe As String)
+        AnotarRutas()
+        Dim game = Config_App.GameOfExe(exe)
+        If game.HasValue AndAlso Config_App.Current.Game <> game.Value Then ComboBoxGame.SelectedIndex = game.Value
+        UsarElExe(exe, RutasDelExe(Config_App.Current.Game, exe))
+    End Sub
+
+    ''' <summary>The game executable the user picked, or the one remembered for the game the user changed to, becomes the one in use, with the paths
+    ''' that follow it: the ones it had (<paramref name="suyas"/>); the ones it has none of are proposed.</summary>
+    Private Sub UsarElExe(exe As String, suyas As WM_Config.GamePaths)
+        Config_App.Current.FO4ExePath = exe
         TextBox1.Text = Config_App.Current.FO4ExePath
         Check_GameMismatch()
         ' El exe decide la variante (plana / VR) y con ella los candidatos de carpeta. Un override que el
         ' usuario haya fijado NO se toca: lo fijó porque el automático no le servía.
         RefreshPluginsTxtRow()
-        Dim exe = IO.Path.GetFileName(Config_App.Current.FO4ExePath)
-        If exe.ToLower.Contains("fallout4", StringComparison.CurrentCultureIgnoreCase) AndAlso Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 Then ComboBoxGame.SelectedIndex = Config_App.Game_Enum.Fallout4
-        If exe.ToLower.Contains("skyrimse", StringComparison.CurrentCultureIgnoreCase) AndAlso Config_App.Current.Game <> Config_App.Game_Enum.Skyrim Then ComboBoxGame.SelectedIndex = Config_App.Game_Enum.Skyrim
-
-        Dim pathS As String = IIf(Config_App.Current.Game = Config_App.Game_Enum.Fallout4, "Tools", "CalienteTools")
-
-        If Config_App.Check_FOFolder And (TextBox2.Text.Contains(Config_App.Current.FO4EDataPath, StringComparison.OrdinalIgnoreCase) = False Or WM_Config.Check_BSFolder = False) Then
-            Dim bsDir = IO.Path.Combine(IO.Path.GetDirectoryName(TextBox1.Text), "Data\" + pathS + "\Bodyslide")
-            TextBox2.Text = WM_Config.ResolveBsSuiteExePath(bsDir, "BodySlide")
-            WM_Config.Current.BSExePath = TextBox2.Text
-        End If
-        If Config_App.Check_FOFolder And (TextBox3.Text.Contains(Config_App.Current.FO4EDataPath, StringComparison.OrdinalIgnoreCase) = False Or WM_Config.Check_OsFolder = False) Then
-            Dim osDir = IO.Path.Combine(IO.Path.GetDirectoryName(TextBox1.Text), "Data\" + pathS + "\Bodyslide")
-            TextBox3.Text = WM_Config.ResolveBsSuiteExePath(osDir, "OutfitStudio")
-            WM_Config.Current.OSExePath = TextBox3.Text
-        End If
-        If Config_App.Check_FOFolder And (TextBox4.Text.Contains(Config_App.Current.FO4EDataPath, StringComparison.OrdinalIgnoreCase) = False Or Config_App.Check_Skeleton = False) Then
-            TextBox4.Text = RutaDelEsqueletoPorDefecto()
-            Config_App.Current.SkeletonPath = TextBox4.Text
-            SkeletonInstance.Default.Skeleton = Nothing
-        End If
+        PonerRutas(suyas)
         Check_Folders()
         RefreshClonedMaterialStatus()
+    End Sub
+
+    ''' <summary>BodySlide, Outfit Studio and the skeleton of the game in use: each one <paramref name="suyas"/> has, and for the others the one of the
+    ''' game's Data, when the one shown is not of that Data. One that is not valid, or a skeleton known not to be there, counts as none.</summary>
+    Private Sub PonerRutas(suyas As WM_Config.GamePaths)
+        Dim pathS As String = IIf(Config_App.Current.Game = Config_App.Game_Enum.Fallout4, "Tools", "CalienteTools")
+
+        If suyas.BSExePath <> "" Then TextBox2.Text = suyas.BSExePath
+        WM_Config.Current.BSExePath = TextBox2.Text
+        If Config_App.Check_FOFolder And ((suyas.BSExePath = "" And TextBox2.Text.Contains(Config_App.Current.FO4EDataPath, StringComparison.OrdinalIgnoreCase) = False) Or WM_Config.Check_BSFolder = False) Then
+            Dim bsDir = IO.Path.Combine(IO.Path.GetDirectoryName(TextBox1.Text), "Data\" + pathS + "\Bodyslide")
+            TextBox2.Text = WM_Config.ResolveBsSuiteExePath(bsDir, "BodySlide")
+        End If
+        WM_Config.Current.BSExePath = TextBox2.Text
+
+        If suyas.OSExePath <> "" Then TextBox3.Text = suyas.OSExePath
+        WM_Config.Current.OSExePath = TextBox3.Text
+        If Config_App.Check_FOFolder And ((suyas.OSExePath = "" And TextBox3.Text.Contains(Config_App.Current.FO4EDataPath, StringComparison.OrdinalIgnoreCase) = False) Or WM_Config.Check_OsFolder = False) Then
+            Dim osDir = IO.Path.Combine(IO.Path.GetDirectoryName(TextBox1.Text), "Data\" + pathS + "\Bodyslide")
+            TextBox3.Text = WM_Config.ResolveBsSuiteExePath(osDir, "OutfitStudio")
+        End If
+        WM_Config.Current.OSExePath = TextBox3.Text
+
+        Dim esqueleto = TextBox4.Text
+        If suyas.SkeletonPath <> "" Then
+            TextBox4.Text = suyas.SkeletonPath
+            Config_App.Current.SkeletonPath = TextBox4.Text
+        End If
+        If Config_App.Check_FOFolder And ((suyas.SkeletonPath = "" And TextBox4.Text.Contains(Config_App.Current.FO4EDataPath, StringComparison.OrdinalIgnoreCase) = False) Or Config_App.SkeletonState().GetValueOrDefault(True) = False) Then
+            TextBox4.Text = RutaDelEsqueletoPorDefecto()
+            Config_App.Current.SkeletonPath = TextBox4.Text
+        End If
+        If TextBox4.Text <> esqueleto Then SkeletonInstance.Default.Skeleton = Nothing
     End Sub
 
     Private Shared Function Search_exe(initalpath As String) As String
@@ -812,11 +848,7 @@ Public Class Config_Form
     ''' <c>OpenFileDialog</c> sólo para fuera de <c>Data</c>, que por su propia ley pondría ROJO a
     ''' <c>PickersDeAssetsGate</c>— y eligió (a). Queda escrito para que el día que haga falta el
     ''' camino (b) esté dicho, con su consecuencia.</para>
-    ''' <para>⛔ HUECO DECLARADO: el diccionario se llenó al arrancar contra el <c>Data</c> de la SESIÓN
-    ''' (ver <c>initialDataPath</c>), así que si el usuario retarguetea el juego en este mismo diálogo y
-    ''' sin reiniciar, el picker muestra el árbol del juego anterior. Es la misma dependencia que ya
-    ''' tiene el picker del formulario principal; no se le inventa acá una guarda que la otra sede no
-    ''' tiene.</para></summary>
+    ''' <para>Con otro juego elegido y sin cargar, el selector lo dice y no abre: el diccionario se llenó con el <c>Data</c> de la SESIÓN.</para></summary>
     Private Sub Button4_Click(sender As Object, e As EventArgs) Handles Button4.Click
         Dim result = Wardrobe_Manager_Form.ElegirEsqueletoConPicker(Me)
         If String.IsNullOrEmpty(result) Then Return
@@ -957,22 +989,67 @@ Public Class Config_Form
     End Sub
 
     Private Sub Check_GameMismatch()
-        Dim exe = Config_App.Current.FO4ExePath.ToLowerInvariant()
-        Dim isFO4Exe = exe.Contains("fallout4", StringComparison.OrdinalIgnoreCase)
-        Dim isSkyrimExe = exe.Contains("skyrim", StringComparison.OrdinalIgnoreCase) Or exe.Contains("sse", StringComparison.OrdinalIgnoreCase)
-        Dim game = Config_App.Current.Game
-        Dim mismatch = (game = Config_App.Game_Enum.Fallout4 AndAlso isSkyrimExe) OrElse
-                       (game = Config_App.Game_Enum.Skyrim AndAlso isFO4Exe)
-        LabelGameMismatch.Visible = mismatch
+        LabelGameMismatch.Visible = Config_App.ExeIsOfTheOtherGame()
+    End Sub
+
+    ''' <summary>What each executable used in this window had when the user left it (a change of game and back, or of executable and back, gives it back as it
+    ''' was), whether every folder was valid and whether the skeleton was not known to be missing.</summary>
+    Private ReadOnly _rutasDeCadaExe As New Dictionary(Of String, (Rutas As WM_Config.GamePaths, Valido As Boolean, ConEsqueleto As Boolean))(StringComparer.OrdinalIgnoreCase)
+
+    ''' <summary>The last executable each game had in this window: the one a change of game brings back, and the one accepting remembers.</summary>
+    Private ReadOnly _exeDeCadaJuego As New Dictionary(Of Config_App.Game_Enum, String)
+
+    ''' <summary>Before the game or the executable changes, and on accepting. With the other game's executable in use the paths are the other game's too: nothing
+    ''' of this one to keep.</summary>
+    Private Sub AnotarRutas()
+        Dim exe = Config_App.Current.FO4ExePath
+        If String.IsNullOrEmpty(exe) OrElse Config_App.ExeIsOfTheOtherGame() Then Return
+        _exeDeCadaJuego(Config_App.Current.Game) = exe
+        _rutasDeCadaExe(exe) = (WM_Config.PathsInUse(), WM_Config.Check_All_Folder(), Config_App.SkeletonState().GetValueOrDefault(True))
+    End Sub
+
+    ''' <summary>The paths of <paramref name="exe"/>: the ones it had in this window, else the remembered ones when it is the remembered executable of
+    ''' <paramref name="game"/>; none for another install.</summary>
+    Private Function RutasDelExe(game As Config_App.Game_Enum, exe As String) As WM_Config.GamePaths
+        Dim a As (Rutas As WM_Config.GamePaths, Valido As Boolean, ConEsqueleto As Boolean) = Nothing
+        If _rutasDeCadaExe.TryGetValue(exe, a) Then Return a.Rutas
+        Return If(String.Equals(exe, Config_App.Current.RememberedExe(game), StringComparison.OrdinalIgnoreCase), WM_Config.RememberedPaths(game), New WM_Config.GamePaths())
+    End Function
+
+    ''' <summary>The USER changed the game: the executable it had in this window, else the one remembered for it, if it still exists, becomes the one in
+    ''' use, as if picked with the button; without one nothing else changes. Only the user raises this event: the form's own changes (InitializeComponent, Load, the
+    ''' detection from the exe) raise SelectedIndexChanged alone.</summary>
+    Private Sub ComboBoxGame_SelectionChangeCommitted(sender As Object, e As EventArgs) Handles ComboBoxGame.SelectionChangeCommitted
+        If ComboBoxGame.SelectedIndex = -1 OrElse ComboBoxGame.SelectedIndex = Config_App.Current.Game Then Return
+        AnotarRutas()
+        Dim game = CType(ComboBoxGame.SelectedIndex, Config_App.Game_Enum), delJuego As String = Nothing
+        Config_App.Current.Game = game
+        _exeDeCadaJuego.TryGetValue(game, delJuego)
+        Dim exe = {delJuego, Config_App.Current.RememberedExe(game)}.FirstOrDefault(Function(x) IO.File.Exists(x))
+        If exe IsNot Nothing Then UsarElExe(exe, RutasDelExe(game, exe))
+    End Sub
+
+    ''' <summary>Closing is how this window is accepted (it has no Cancel): the executable and the paths of each game it left with every folder valid, the check
+    ''' its two callers make to go on, are the last good ones of that game. Saved with the rest of the settings when the main window closes.</summary>
+    Private Sub Config_Form_FormClosed(sender As Object, e As FormClosedEventArgs) Handles Me.FormClosed
+        AnotarRutas()
+        For Each j In _exeDeCadaJuego
+            Dim a = _rutasDeCadaExe(j.Value)
+            If Not a.Valido Then Continue For
+            Config_App.Current.RememberExeOf(j.Key, j.Value)
+            WM_Config.RememberPaths(j.Key, a.Rutas, a.ConEsqueleto)
+        Next
+        _exeDeCadaJuego.Clear()
+        _rutasDeCadaExe.Clear()
     End Sub
 
     ' ==============================================================================================
     ' Load order (Plugins.txt) — automático, con opción de fijarlo a mano. Persistido POR JUEGO.
     ' ==============================================================================================
     ' ⭐ WM SÍ depende de este archivo, aunque no cargue un solo plugin: Fill_DictionaryAsync deriva de
-    '    ReadActiveLoadOrder la PRIORIDAD de los BA2/BSA (BuildArchivePriority). Sin él, `loadedOrder` queda
-    '    en los masters implícitos, ningún archive de mod cae en el grupo de "plugins cargados", TODOS pasan
-    '    a huérfanos con orden NEGATIVO — o sea por debajo de vanilla — y WM muestra la malla/textura/material
+    '    ReadActiveLoadOrder —la lista del juego: Plugins.txt, el .ccc y lo que hay en Data; loadorder.txt no se lee— la PRIORIDAD de los
+    '    BA2/BSA (BuildArchivePriority). Sin él, la lista queda en los oficiales y el Creation Club, los archives de los mods pasan al grupo de los
+    '    plugins inactivos —por debajo de vanilla— y WM muestra la malla/textura/material
     '    de vanilla donde debería mostrar la del mod. Sin un solo error. Por eso vale una fila propia acá.
     ' ⛔ El .ini NO va en esta pantalla: sus dos únicos consumidores (PluginEncodingSettings y
     '    LocalizedStrings) decodifican strings de PLUGINS, y WM no lee ni escribe ESPs. Para WM es inerte.
