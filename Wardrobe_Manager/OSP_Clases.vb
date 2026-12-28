@@ -4334,7 +4334,9 @@ Public Class SliderSet_Class
     ''' no puede resucitar.</para>
     ''' <para>Límite: si el juego toma la altura de un json o de la extra data, el .txt que escribe el build no la cambia.</para></summary>
     Private Function DetectHighHeel(nif As Nifcontent_Class_Manolo) As Double
-        Return HighHeels.ForInstalledMesh(IO.Path.GetRelativePath(Directorios.Fallout4data, OutputFullPathBase & ".nif"), nif)
+        ' without the game's Data set there is no installed mesh: the key is empty. Skyrim SE reads the NIF, which needs no key; in Fallout 4 the law gives 0 without looking at the NIF
+        Dim data = Directorios.Fallout4data
+        Return HighHeels.ForInstalledMesh(If(String.IsNullOrEmpty(data), "", IO.Path.GetRelativePath(data, OutputFullPathBase & ".nif")), nif)
     End Function
     ''' <summary>
     ''' ¿Este sliderSet se construye en DOS pesos (<c>_0</c>/<c>_1</c>) o en uno solo?

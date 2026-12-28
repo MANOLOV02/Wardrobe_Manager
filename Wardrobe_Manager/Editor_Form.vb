@@ -53,11 +53,18 @@ Public Class Editor_Form
         End Get
     End Property
 
+    ''' <summary>The project changed: every gesture that changes what Save writes comes here. Showing it - opening it, choosing a shape or a zap, reading the
+    ''' material of the shape - changes nothing and does not (<see cref="ActualizarBotonesDeEdicion"/>).</summary>
     Private Sub Iniciado_Edit()
         If _Editando = False Then
             _Editando = True
             RaiseEvent Edit_Begun()
         End If
+        ActualizarBotonesDeEdicion()
+    End Sub
+
+    ''' <summary>Which buttons are on, for the project (edited or not) and the material of the chosen shape (changed since it was read or not).</summary>
+    Private Sub ActualizarBotonesDeEdicion()
         ' Dirty tracking: the wrapper takes a Clone snapshot at every Load/Save (ClearDirty)
         ' and IsDirty() diffs current state vs snapshot via GetDifferences (which respects
         ' AreEquivalentGrayscaleScale tolerance for slot-equivalent palette scales). Net-zero
@@ -1225,7 +1232,19 @@ Public Class Editor_Form
         End If
         LabelSkeletonOffset.Text = texto
     End Sub
+    ''' <summary>Lee_Materials is filling the list: its selection is the material the shape has, not another one the user chose.</summary>
+    Private _leyendoMateriales As Boolean = False
+
     Private Sub Lee_Materials()
+        _leyendoMateriales = True
+        Try
+            LlenarMateriales()
+        Finally
+            _leyendoMateriales = False
+        End Try
+    End Sub
+
+    Private Sub LlenarMateriales()
         Dim idx As Integer
         Dim prefix = MaterialsPrefix
         ComboBoxMaterials.Items.Clear()
@@ -1237,16 +1256,19 @@ Public Class Editor_Form
             Dim ext As String = IO.Path.GetExtension(fil)
             Dim pathtxt = prefix + path
             If pathtxt.EndsWith("\"c) Then pathtxt = pathtxt.Substring(0, pathtxt.Length - 1)
-            MaterialPathTextbox.Text = pathtxt
-            If fil <> "" Then ComboBoxMaterials.Items.AddRange(FilesDictionary_class.GetFileNamesInDirectory(pathtxt, New String() {ext}))
-            idx = ComboBoxMaterials.FindStringExact(fil)
-            If idx <> -1 Then ComboBoxMaterials.SelectedIndex = idx Else If ComboBoxMaterials.Items.Count > 0 Then ComboBoxMaterials.SelectedIndex = 0
-            If relativeMaterialPath = "" OrElse idx = -1 Then
+            Dim archivos As String() = If(fil = "", Array.Empty(Of String)(), FilesDictionary_class.GetFileNamesInDirectory(pathtxt, New String() {ext}))
+            idx = Array.FindIndex(archivos, Function(a) String.Equals(a, fil, StringComparison.OrdinalIgnoreCase))
+            If idx = -1 Then
+                ' No material file, or one that is not there: what the shape has is what its block gives, under the name the NIF carries (GetRelatedMaterial).
+                ' Choosing another file of that folder would give it to the shape.
                 MaterialPathTextbox.Text = prefix
                 ComboBoxMaterials.Items.Add("Embedded")
                 ComboBoxMaterials.SelectedIndex = 0
                 Exit Sub
             End If
+            MaterialPathTextbox.Text = pathtxt
+            ComboBoxMaterials.Items.AddRange(archivos)
+            ComboBoxMaterials.SelectedIndex = idx
         End If
     End Sub
     Private Sub AnotarBloques()
@@ -1407,8 +1429,9 @@ Public Class Editor_Form
         If IsNothing(ComboBoxMaterials.SelectedItem) Then Exit Sub
         ButonMatBackToOriginal.Enabled = MaterialPathTextbox.Text.Contains("ManoloCloned\", StringComparison.OrdinalIgnoreCase)
         Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
-        Iniciado_Edit()
+        If Not _leyendoMateriales Then Iniciado_Edit()
     End Sub
+    ''' <summary>Reads the material of the chosen shape again and shows it. Whoever changes which one it is marks the project (Iniciado_Edit).</summary>
     Private Sub Lee_Comboselected_Material(fullpath As String)
         ' E10 (23-dic): releer el material descarta lo editado, tambien la transparencia que la grilla ya escribio en el bloque.
         If _bloquesAnotados IsNot Nothing AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-alpha-not-restored") Then Selected_Slider.NIFContent.ReponerAlpha(_bloquesAnotados)
@@ -1427,13 +1450,13 @@ Public Class Editor_Form
             ' colision de HDT-SMP pasaba a verse in-game. La unica via a un shader es el boton
             ' "Convert to renderable shape", a pedido explicito.
             ' ⛔ Exit Sub, NO seguir: dos lineas mas abajo se desreferencia RelatedNifShader sin guard.
-            ' ⛔ ACOPLADO con Iniciado_Edit: esto deja Selected_Material en el New descartable de arriba,
-            ' medio inicializado, y eso es seguro SOLO porque Iniciado_Edit deshabilita GroupBox1 a
+            ' ⛔ ACOPLADO con ActualizarBotonesDeEdicion: esto deja Selected_Material en el New descartable de arriba,
+            ' medio inicializado, y eso es seguro SOLO porque ActualizarBotonesDeEdicion deshabilita GroupBox1 a
             ' continuacion. Las dos mitades entran juntas o ninguna.
             ' De paso cubre RelatedNifShape Is Nothing: GetShader(null) devuelve null, y la linea de
             ' abajo lo desreferenciaba.
             PropertyGrid1.SelectedObject = Nothing
-            Iniciado_Edit()
+            ActualizarBotonesDeEdicion()
             Exit Sub
         End If
         Select Case Selected_Shape.RelatedNifShader.GetType
@@ -1497,7 +1520,7 @@ Public Class Editor_Form
         End If
         Update_Grayscale()
         EditPreviewControl.ForceRerender(RenderDirtyFlags.Textures)
-        Iniciado_Edit()
+        ActualizarBotonesDeEdicion()
     End Sub
     Private Sub CheckBox2_CheckedChanged(sender As Object, e As EventArgs) Handles CheckBox2.CheckedChanged
         PropertyGrid1.Enabled = CheckBox2.Checked And CheckBox2.Enabled
@@ -1688,6 +1711,8 @@ Public Class Editor_Form
     End Sub
     Private Sub Button3_Click(sender As Object, e As EventArgs) Handles ButtonSave.Click
         Try
+            ' The heels field commits its text when its Value is read: one left halfway (empty, a lone sign) goes back to its last value, as on leaving it.
+            Dim taconEscrito = HHNumericUpDown.Value
             If Revisa_Material() Then
             ' Check if ModelSpaceNormals changed for any shape — warn user before saving
             Dim msnChangedShapes = 0
@@ -1934,7 +1959,24 @@ Public Class Editor_Form
             EditPreviewControl.Model.FloorOffset = -Selected_Slider.HighHeelHeight
             Exit Sub
         End If
-        Selected_Slider.HighHeelHeight = HHNumericUpDown.Value
+        PonerTacon(HHNumericUpDown.Value)
+    End Sub
+
+    ''' <summary>The height as it is typed: the control gives its Value, and ValueChanged, only once the field is left. Value is not read here: reading it
+    ''' commits the text and rewrites it under the cursor. A text that is no number yet leaves the height as it is (Save commits the field).</summary>
+    Private Sub HHNumericUpDown_TextChanged(sender As Object, e As EventArgs) Handles HHNumericUpDown.TextChanged
+        If IsNothing(Selected_Slider) OrElse _SuppressHHEvent Then Exit Sub
+        Dim v As Decimal
+        If Not Decimal.TryParse(HHNumericUpDown.Text, Globalization.NumberStyles.Number, Globalization.CultureInfo.CurrentCulture, v) Then Exit Sub
+        v = ClampHH(v)
+        ' the control writing the height the project already has, with its decimals: nothing typed
+        If v = Math.Round(ClampHH(CDec(Selected_Slider.HighHeelHeight)), HHNumericUpDown.DecimalPlaces, MidpointRounding.AwayFromZero) Then Exit Sub
+        PonerTacon(v)
+    End Sub
+
+    ''' <summary>The user's height, to the project and to the view.</summary>
+    Private Sub PonerTacon(v As Decimal)
+        Selected_Slider.HighHeelHeight = v
         ' Edición REAL: de acá en adelante el valor es INTENCIÓN — un 0 explícito incluido — y deja
         ' de poder ser movido por la autodetección en la próxima carga.
         Selected_Slider.HighHeelAuthored = True
@@ -1943,14 +1985,17 @@ Public Class Editor_Form
         EditPreviewControl.RefreshRender()
     End Sub
 
-    Private Sub OutDirTextbox_TextChanged(sender As Object, e As EventArgs) Handles OutDirTextbox.Leave
-        If Selected_Slider.OutputPathValue <> OutDirTextbox.Text Then Iniciado_Edit()
+    ' As they are typed, not on leaving the field: Save is off until the project is marked, and a click on it while it is off takes no focus from the field.
+    Private Sub OutDirTextbox_TextChanged(sender As Object, e As EventArgs) Handles OutDirTextbox.TextChanged
+        If IsNothing(Selected_Slider) OrElse Selected_Slider.OutputPathValue = OutDirTextbox.Text Then Exit Sub
         Selected_Slider.OutputPathValue = OutDirTextbox.Text
+        Iniciado_Edit()
     End Sub
 
-    Private Sub OutFilTextbox_TextChanged(sender As Object, e As EventArgs) Handles OutFilTextbox.Leave
-        If Selected_Slider.OutputFileValue <> OutFilTextbox.Text Then Iniciado_Edit()
+    Private Sub OutFilTextbox_TextChanged(sender As Object, e As EventArgs) Handles OutFilTextbox.TextChanged
+        If IsNothing(Selected_Slider) OrElse Selected_Slider.OutputFileValue = OutFilTextbox.Text Then Exit Sub
         Selected_Slider.OutputFileValue = OutFilTextbox.Text
+        Iniciado_Edit()
     End Sub
     ''' <summary>THE EDITOR'S ONE PREVIEW CONTROL (ola 7g round 2, p7g-05; D:\WinTmp\rc\memdbg\informe.md). Created ONCE, by this field
     ''' initializer - it has to exist before InitializeComponent ends: the designer's RadioButton1.Checked = True reaches
@@ -2194,6 +2239,7 @@ Public Class Editor_Form
             ComboBoxMaterials.SelectedIndex = existingIdx
         End If
         Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
+        Iniciado_Edit()
     End Sub
 
     Private Sub ButtonMatSaveAs_Click(sender As Object, e As EventArgs) Handles ButtonMatSaveAs.Click
@@ -2244,6 +2290,7 @@ Public Class Editor_Form
                 Dim fullpath = FO4UnifiedMaterial_Class.CorrectMaterialPath(sel).StripPrefix(prefix)
                 Selected_Shape.RelatedMaterial.path = fullpath
                 Lee_Materials()
+                Iniciado_Edit()
             End If
         End Using
         If ComboBoxMaterials.SelectedItem IsNot Nothing AndAlso ComboBoxMaterials.SelectedItem.ToString() <> "" Then Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
@@ -2362,7 +2409,7 @@ Public Class Editor_Form
         _LastSliderLayoutSignature = ""
         Actualiza_Preset()
         Lee_Zaps()
-
+        Iniciado_Edit()
     End Sub
 
     Private Sub ZapLoad_Click(sender As Object, e As EventArgs) Handles ZapLoad.Click
@@ -3108,6 +3155,7 @@ Public Class Editor_Form
         Lee_Materials()
 
         Lee_Comboselected_Material(combinado.Correct_Path_Separator)
+        Iniciado_Edit()
     End Sub
 
     Private Sub Editor_Form_Load(sender As Object, e As EventArgs) Handles Me.Load
@@ -3325,14 +3373,13 @@ Public Class Editor_Form
     Private Sub Button7_Click_2(sender As Object, e As EventArgs) Handles Button7.Click
         Dim combinado = OutDirTextbox.Text.Replace("ManoloCloned\", "", StringComparison.OrdinalIgnoreCase)
         Dim fullpath = combinado.Correct_Path_Separator
-        OutDirTextbox.Text = fullpath
-        If Selected_Slider.OutputPathValue <> OutDirTextbox.Text Then Iniciado_Edit()
-        Selected_Slider.OutputPathValue = OutDirTextbox.Text
+        OutDirTextbox.Text = fullpath          ' its TextChanged gives it to the project
         Button7.Enabled = False
     End Sub
     Private Sub Button9_Click_1(sender As Object, e As EventArgs) Handles PoseUnBakeButton.Click
         If MsgBox("Are you sure you want to un-bake the pose in the mesh. This will modify the nif vertex positions", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             EditPreviewControl.Model.BakeOrInvertPose(True)
+            Iniciado_Edit()
             Process_render_Changes(True)
         End If
 
@@ -3368,6 +3415,7 @@ Public Class Editor_Form
     Private Sub PoseBakeButton_Click(sender As Object, e As EventArgs) Handles PoseBakeButton.Click
         If MsgBox("Are you sure you want to bake the pose in the mesh. This will modify the nif vertex positions", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             EditPreviewControl.Model.BakeOrInvertPose(False)
+            Iniciado_Edit()
             Process_render_Changes(True)
             Dim None_key1 = WM_SliderPresets.Poses.FirstOrDefault(Function(pf) pf.Value.Source = Poses_class.Pose_Source_Enum.None).Key
             If None_key1 IsNot Nothing Then ComboBoxPoses.SelectedIndex = ComboBoxPoses.Items.IndexOf(None_key1)
@@ -3377,6 +3425,7 @@ Public Class Editor_Form
     Private Sub PoseBakeShapeButton_Click(sender As Object, e As EventArgs) Handles PoseBakeShapeButton.Click
         If MsgBox("Are you sure you want to bake the pose in the shape. This will modify the shape vertex positions", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             EditPreviewControl.Model.BakeOrInvertPose(Selected_Shape, False)
+            Iniciado_Edit()
             Process_render_Changes(True)
             Dim None_key2 = WM_SliderPresets.Poses.FirstOrDefault(Function(pf) pf.Value.Source = Poses_class.Pose_Source_Enum.None).Key
             If None_key2 IsNot Nothing Then ComboBoxPoses.SelectedIndex = ComboBoxPoses.Items.IndexOf(None_key2)
@@ -3386,6 +3435,7 @@ Public Class Editor_Form
     Private Sub PoseUnBakeShapeButton_Click(sender As Object, e As EventArgs) Handles PoseUnBakeShapeButton.Click
         If MsgBox("Are you sure you want to un-bake the pose in the shape. This will modify the shape vertex positions", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             EditPreviewControl.Model.BakeOrInvertPose(Selected_Shape, True)
+            Iniciado_Edit()
             Process_render_Changes(True)
         End If
 
@@ -3476,8 +3526,9 @@ Public Class Editor_Form
     End Sub
 
     Private Sub TextBox2_TextChanged(sender As Object, e As EventArgs) Handles TextBox2.TextChanged
-        If Not IsNothing(Selected_Slider) Then
+        If Not IsNothing(Selected_Slider) AndAlso Selected_Slider.DescriptionValue <> TextBox2.Text Then
             Selected_Slider.DescriptionValue = TextBox2.Text
+            Iniciado_Edit()
         End If
     End Sub
 
@@ -3489,6 +3540,7 @@ Public Class Editor_Form
     Private Sub CheckBoxGenweight_CheckedChanged(sender As Object, e As EventArgs) Handles CheckBoxGenweight.CheckedChanged
         If Not IsNothing(Selected_Slider) Then
             Selected_Slider.GenWeights = CheckBoxGenweight.Checked
+            Iniciado_Edit()
         End If
     End Sub
 

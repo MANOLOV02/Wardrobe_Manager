@@ -26,8 +26,16 @@ Public Class MergeShapesHelper
     End Function
 
     Public Shared Function AreCompatible(shapes As IEnumerable(Of Shape_class)) As Boolean
+        Return WhyIncompatible(shapes) Is Nothing
+    End Function
+
+    ''' <summary>Why these shapes cannot be one, as the window says it; Nothing if they can: one shape has one shader, and its vertices either all have the weights of its
+    ''' skin or none has.</summary>
+    Public Shared Function WhyIncompatible(shapes As IEnumerable(Of Shape_class)) As String
         Dim types = shapes.Select(Function(s) GetShaderType(s)).Distinct().ToList()
-        Return types.Count = 1 AndAlso types(0) IsNot Nothing
+        If types.Count <> 1 OrElse types(0) Is Nothing Then Return "Incompatible shaders (BGEM vs BGSM). All shapes must use the same shader type."
+        If shapes.Select(Function(s) s.RelatedNifSkin Is Nothing).Distinct().Count() > 1 Then Return "Incompatible skins: some shapes follow the bones and others do not. All shapes must have a skin, or none."
+        Return Nothing
     End Function
 
     ''' <summary>One shape has to hold everything: its vertices are counted in 16 bits in the file (nif.xml, "Num Vertices"), its triangles as
@@ -54,6 +62,8 @@ Public Class MergeShapesHelper
         Dim targetNifRaw As INiShape = targetShape.RelatedNifShape
         If targetNifRaw Is Nothing Then Throw New InvalidOperationException("Target shape has no NIF data.")
         If donorShapes.Count = 0 Then Throw New InvalidOperationException("No donor shapes specified.")
+        Dim porQueNo = WhyIncompatible(donorShapes.Prepend(targetShape))
+        If porQueNo IsNot Nothing Then Throw New InvalidOperationException(porQueNo)
 
         Dim targetGeom As IShapeGeometry = targetShape.IR_Geometry
 

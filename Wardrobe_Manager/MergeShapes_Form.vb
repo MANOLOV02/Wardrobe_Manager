@@ -75,15 +75,15 @@ Public Class MergeShapes_Form
         End If
 
         Dim allShapes = cboTarget.Items.Cast(Of ShapeItem)().Select(Function(si) si.Shape).ToList()
-        Dim compatible = MergeShapesHelper.AreCompatible(allShapes)
+        Dim porQueNo = MergeShapesHelper.WhyIncompatible(allShapes)
 
-        If compatible Then
+        If porQueNo Is Nothing Then
             lblCompatibility.ForeColor = Drawing.Color.DarkGreen
             lblCompatibility.Text = $"OK — {allShapes.Count} shapes, all {GetShaderAbbr(target.Shape)}. Target: {target.Shape.Nombre}."
             btnMerge.Enabled = True
         Else
             lblCompatibility.ForeColor = Drawing.Color.Red
-            lblCompatibility.Text = "Incompatible shaders (BGEM vs BGSM). All shapes must use the same shader type."
+            lblCompatibility.Text = porQueNo
             btnMerge.Enabled = False
         End If
     End Sub

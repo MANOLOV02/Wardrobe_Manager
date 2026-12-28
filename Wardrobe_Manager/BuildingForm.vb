@@ -61,7 +61,7 @@ Public Class BuildingForm
         Ajeno
     End Enum
 
-    ''' <summary>El unico lector del header del <c>.tri</c>. "PIRT" es lo que compara <c>IsBodyTriFile</c>
+    ''' <summary>De quien es el <c>.tri</c> de esa ruta, por su header (TriFileParser.IsBodySlideHeader). "PIRT" es lo que compara <c>IsBodyTriFile</c>
     ''' de BSOS (TriFile.cpp) contra <c>"TRIP"_mci</c> — un uint32 que escrito little-endian da los bytes
     ''' P,I,R,T.
     ''' <para>⛔ SE LLAMA SIEMPRE, no solo cuando vamos a escribir. El costo es una apertura y 4 bytes por
@@ -80,7 +80,7 @@ Public Class BuildingForm
                 If fs.Length < 4 Then Return DuenoDelTri.Nuestro
                 Dim buf(3) As Byte
                 fs.ReadExactly(buf, 0, 4)
-                Return If(System.Text.Encoding.ASCII.GetString(buf) = "PIRT", DuenoDelTri.Nuestro, DuenoDelTri.Ajeno)
+                Return If(FO4_Base_Library.TriFileParser.IsBodySlideHeader(buf), DuenoDelTri.Nuestro, DuenoDelTri.Ajeno)
             End Using
         Catch
             ' ⛔ Ilegible ⇒ AJENO, y esta rama es la que de verdad se dispara en produccion. El archivo
