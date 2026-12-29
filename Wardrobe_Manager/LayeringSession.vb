@@ -72,8 +72,9 @@ Friend NotInheritable Class LayeringSession
     ''' <summary>Lo que el ultimo calculo no pudo saber o respeto: para decirlo, no se corrige solo.</summary>
     Public ReadOnly Property Avisos As New List(Of String)
 
-    ''' <summary>El proyecto como estaba al abrir, para mirar el antes.</summary>
-    Private ReadOnly _antes As SliderSet_Class
+    ''' <summary>El proyecto como estaba al abrir, para mirar el antes: se arma una sola vez, la primera que se pide (<see cref="MuestraResultado"/>), y no al abrir la
+    ''' ventana. Sale de <see cref="_alAbrir"/> y de lo que <see cref="Copia"/> lee del proyecto del editor, que no cambia: la ventana es modal.</summary>
+    Private _antes As SliderSet_Class
     ''' <summary>La copia que se esta viendo: <see cref="Trabajo"/> o el antes.</summary>
     Private _visto As SliderSet_Class
     Private ReadOnly _proyecto As SliderSet_Class
@@ -110,7 +111,6 @@ Friend NotInheritable Class LayeringSession
         _ocultasPorElEditor = proyecto.Shapes.Where(Function(s) s.RenderHide AndAlso Not Recordado(s.Target).Oculta).Select(Function(s) s.Target).ToHashSet(StringComparer.OrdinalIgnoreCase)
         _alAbrir = proyecto.TomarInstantanea(normalizar:=WM_RenderExtensions.GateMutantOn("layering-open-normalizes"))
         If _alAbrir.NifBytes Is Nothing Then Throw New InvalidOperationException("The project's NIF could not be copied in memory.")
-        _antes = Copia()
         CopiaNueva()
     End Sub
 
@@ -230,8 +230,17 @@ Friend NotInheritable Class LayeringSession
         Return Dibuja(recargar, pose, _peso)
     End Function
 
+    ''' <summary>Lo que se ve es la copia de trabajo, y no el antes.</summary>
+    Public ReadOnly Property SeVeElTrabajo As Boolean
+        Get
+            Return _visto Is Trabajo
+        End Get
+    End Property
+
     ''' <summary>El antes o el despues.</summary>
     Public Function MuestraResultado(despues As Boolean) As Task
+        ' Si la copia falla, todavia no cambio nada de lo que se ve.
+        If Not despues AndAlso _antes Is Nothing Then _antes = If(WM_RenderExtensions.GateMutantOn("layering-before-from-work"), Trabajo, Copia())
         _visto = If(despues, Trabajo, _antes)
         MuestraMascara(despues)
         Return Dibuja(True, _pose, _peso)
@@ -259,6 +268,14 @@ Friend NotInheritable Class LayeringSession
     Public Function Candidatas() As List(Of Shape_class)
         Return Trabajo.Shapes.Where(Function(s) HelperShapeGate.IsOccluderCandidate(s)).ToList()
     End Function
+
+    ''' <summary>Por que el proyecto no tiene ninguna candidata: es de otro juego (HelperShapeGate.OtherGameReason) o no hay nada a la vista.</summary>
+    Public ReadOnly Property MotivoSinCandidatas As String
+        Get
+            Return If(Trabajo.Shapes.Select(Function(s) HelperShapeGate.OtherGameReason(s)).FirstOrDefault(Function(m) m IsNot Nothing),
+                      "every shape of this project is hidden, or the game does not draw it")
+        End Get
+    End Property
 
     Public Function MallaDe(target As String) As PreviewModel.RenderableMesh
         Return _preview.Model.meshes.FirstOrDefault(

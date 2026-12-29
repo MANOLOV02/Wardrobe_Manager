@@ -120,7 +120,9 @@ Public Class Layering_Form
     End Sub
 
     Private Sub EstadoInicial()
-        If CapaMaxima() = 1 Then
+        If grilla.Rows.Count = 0 Then
+            Estado($"No garment to arrange: {_sesion.MotivoSinCandidatas}.")
+        ElseIf CapaMaxima() = 1 Then
             Estado("Everything is on one layer. Select the garments worn on top and press Outward to put them above the rest.")
         Else
             Estado("Press Calculate to see the result.")
@@ -574,6 +576,11 @@ Public Class Layering_Form
     Private Async Sub optAntes_CheckedChanged(sender As Object, e As EventArgs) Handles optAntes.CheckedChanged
         If _llenando OrElse _sesion Is Nothing OrElse _cts IsNot Nothing OrElse _dibujando OrElse Not _hayResultado Then Return
         Await Espera(Function() _sesion.MuestraResultado(Not optAntes.Checked))
+        If IsDisposed OrElse Not optAntes.Checked OrElse Not _sesion.SeVeElTrabajo Then Return
+        ' El antes no se pudo armar (lo dice el estado): se sigue viendo el resultado, y el boton dice eso.
+        _llenando = True
+        optDespues.Checked = True
+        _llenando = False
     End Sub
 
     ' ─── Cierre ──────────────────────────────────────────────────────────────
