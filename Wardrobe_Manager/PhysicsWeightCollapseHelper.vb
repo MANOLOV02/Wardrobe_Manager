@@ -68,6 +68,83 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         Return True
     End Function
 
+    ' ─── Pesos por nombre de hueso (LayeringSession) ─────────────────────────
+
+    ''' <summary>Los pesos de cada vertice por nombre de hueso; <paramref name="nVerts"/> entradas, Nothing en las de una forma sin skin.</summary>
+    Friend Shared Function LeerPesos(shape As Shape_class, nVerts As Integer) As List(Of (Hueso As String, Peso As Single))()
+        Dim r(nVerts - 1) As List(Of (Hueso As String, Peso As Single))
+        Dim context As ShapeAccessContext = Nothing, report As String = ""
+        If Not TryResolveShapeContext(shape, context, report) Then Return r
+        For v = 0 To Math.Min(nVerts, context.SourceInfluences.Count) - 1
+            Dim lista As New List(Of (Hueso As String, Peso As Single))(4)
+            For Each i In context.SourceInfluences(v)
+                If i.PaletteIndex >= 0 AndAlso i.PaletteIndex < context.BoneNames.Count Then lista.Add((NormalizeBoneName(context.BoneNames(i.PaletteIndex)), i.Weight))
+            Next
+            r(v) = lista
+        Next
+        Return r
+    End Function
+
+    ''' <summary>Reescribe en memoria los pesos de los vertices de <paramref name="nuevos"/> (los 4 mayores, normalizados: la ley de
+    ''' BoneInfluencePacker), agregando a la paleta los huesos que falten. Devuelve los vertices que quedaron como estaban: usan un hueso
+    ''' que no esta en el esqueleto, o la forma no tiene skin o no le queda lugar en la paleta.</summary>
+    Friend Shared Function ReescribirPesos(shape As Shape_class, nuevos As Dictionary(Of Integer, List(Of (Hueso As String, Peso As Single)))) As List(Of Integer)
+        Dim context As ShapeAccessContext = Nothing, report As String = ""
+        If Not SkeletonInstance.Default.HasSkeleton AndAlso Not SkeletonInstance.Default.LoadFromConfig(False, False) Then Return nuevos.Keys.ToList()
+        SkeletonInstance.Default.PrepareForShapes(shape.ParentSliderSet.Shapes)
+        If Not TryResolveShapeContext(shape, context, report) Then Return nuevos.Keys.ToList()
+
+        Dim plan As New ShapeRewritePlan With {.Shape = shape, .NifShape = context.NifShape, .Geometry = context.Geometry, .Skin = context.Skin,
+                                               .AllVertexInfluences = CloneInfluenceSnapshot(context.SourceInfluences), .SoloLosReescritos = True}
+        Dim palette As New Dictionary(Of String, Integer)(StringComparer.OrdinalIgnoreCase)
+        For i = 0 To context.BoneNames.Count - 1
+            Dim nombre = NormalizeBoneName(context.BoneNames(i))
+            If nombre <> "" Then palette.TryAdd(nombre, i)
+        Next
+        Dim omitidos As New List(Of Integer)
+        For Each kv In nuevos
+            Dim faltan = kv.Value.Select(Function(w) NormalizeBoneName(w.Hueso)).
+                Where(Function(h) Not palette.ContainsKey(h)).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            If kv.Key >= plan.AllVertexInfluences.Count OrElse
+               (faltan.Count > 0 AndAlso Not EntraEnLaPaleta(shape, context.BoneNames.Count + plan.MissingPaletteBones.Count + faltan.Count)) OrElse
+               faltan.Any(Function(h) Not SePuedeAgregar(shape, h)) Then
+                omitidos.Add(kv.Key)
+                Continue For
+            End If
+            For Each h In faltan
+                palette(h) = context.BoneNames.Count + plan.MissingPaletteBones.Count
+                plan.MissingPaletteBones.Add(h)
+            Next
+            Dim mapa As New Dictionary(Of Integer, Single)
+            For Each w In kv.Value
+                AddWeight(mapa, palette(NormalizeBoneName(w.Hueso)), w.Peso)
+            Next
+            plan.AllVertexInfluences(kv.Key) = ConvertInfluenceMapToOrderedList(mapa, 4, True)
+            plan.RewrittenVertexIndices.Add(kv.Key)
+        Next
+        If plan.RewrittenVertexIndices.Count = 0 Then Return omitidos
+        If Not ApplyShapeRewritePlan(plan, report) Then Throw New InvalidOperationException(report)
+        Return omitidos
+    End Function
+
+    ''' <summary>El hueso tiene un nodo que poner en la paleta (el del NIF, o el del esqueleto) y de ahi sale su bind (<see cref="BindDe"/>).</summary>
+    Private Shared Function SePuedeAgregar(shape As Shape_class, hueso As String) As Boolean
+        If hueso = "" Then Return False
+        If shape.ParentSliderSet.NIFContent.FindBlockByName(Of NiNode)(hueso) IsNot Nothing Then Return True
+        Return SkeletonInstance.Default.SkeletonDictionary.ContainsKey(hueso) AndAlso SkeletonInstance.Default.Skeleton?.FindBlockByName(Of NiNode)(hueso) IsNot Nothing
+    End Function
+
+    ''' <summary>Devuelve a la forma los pesos que tenia. Los huesos agregados a la paleta quedan, sin uso: los indices de antes siguen valiendo.</summary>
+    Friend Shared Sub RestaurarPesos(shape As Shape_class, antes As ShapeSkinningData)
+        Dim nifShape = shape.RelatedNifShape
+        Dim skin = ResolveSkin(shape, nifShape)
+        If skin Is Nothing Then Return
+        antes.BoneRefIndices = If(skin.Bones?.Indices?.Select(Function(i) CInt(i))?.ToArray(), Array.Empty(Of Integer)())
+        shape.IR_Geometry.SetSkinning(antes)
+        nifShape.UpdateBounds()
+        If TypeOf skin Is NiSkinInstance Then shape.ParentSliderSet.NIFContent.UpdateSkinPartitions(nifShape)
+    End Sub
+
     Private Shared Function BuildInjectedBoneReplacementMap(slider As SliderSet_Class) As Dictionary(Of String, Dictionary(Of String, Single))
         Dim result As New Dictionary(Of String, Dictionary(Of String, Single))(StringComparer.OrdinalIgnoreCase)
         Dim injectedUsedByShapes As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
@@ -186,6 +263,18 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         End If
 
         Dim skinning = BuildShapeSkinningFromInfluences(plan.AllVertexInfluences)
+        If plan.SoloLosReescritos Then
+            ' Los que no se reescriben quedan como estaban, sin ordenar ni normalizar.
+            Dim habia = plan.Geometry.GetSkinning()
+            If habia.WeightsPerVertex = skinning.WeightsPerVertex AndAlso habia.VertexCount = skinning.VertexCount Then
+                Dim suyos = plan.RewrittenVertexIndices.ToHashSet(), por = skinning.WeightsPerVertex
+                For v = 0 To skinning.VertexCount - 1
+                    If suyos.Contains(v) Then Continue For
+                    Array.Copy(habia.BoneIndices, v * por, skinning.BoneIndices, v * por, por)
+                    Array.Copy(habia.BoneWeights, v * por, skinning.BoneWeights, v * por, por)
+                Next
+            End If
+        End If
         skinning.BoneRefIndices = If(plan.Skin?.Bones?.Indices?.Select(Function(i) CInt(i))?.ToArray(),
                                      Array.Empty(Of Integer)())
         plan.Geometry.SetSkinning(skinning)
@@ -249,6 +338,10 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
 
         If currentInfluences Is Nothing Then currentInfluences = New List(Of VertexInfluence)()
 
+        ' A vertex with no injected bone has nothing to collapse: it stays as it is, also when all its weight is on a bone with no name.
+        If Not WM_RenderExtensions.GateMutantOn("pwc-whole-vertex-aborts") AndAlso Not currentInfluences.Any(Function(i) i.Weight > WeightEpsilon AndAlso (i.PaletteIndex < 0 OrElse i.PaletteIndex >= boneNames.Count OrElse
+                                         SkeletonInstance.Default.IsInjectedBone(NormalizeBoneName(boneNames(i.PaletteIndex))))) Then Return currentInfluences
+
         For Each influence In currentInfluences
             If influence.Weight <= WeightEpsilon Then Continue For
 
@@ -275,6 +368,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
 
             Dim paletteReplacement = ResolveReplacementForPalette(replacement,
                                                                  palette,
+                                                                 boneNames.Count,
                                                                  pendingPaletteBones,
                                                                  pendingPaletteSet,
                                                                  allowPaletteExpansion,
@@ -304,6 +398,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
 
     Private Shared Function ResolveReplacementForPalette(replacement As Dictionary(Of String, Single),
                                                          palette As Dictionary(Of String, Integer),
+                                                         lugares As Integer,
                                                          pendingPaletteBones As List(Of String),
                                                          pendingPaletteSet As HashSet(Of String),
                                                          allowPaletteExpansion As Boolean,
@@ -322,7 +417,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
             Dim targetBone = NormalizeBoneName(kvp.Key)
             If String.IsNullOrWhiteSpace(targetBone) Then Continue For
 
-            Dim targetIndex = GetPredictedPaletteIndex(targetBone, palette, pendingPaletteBones)
+            Dim targetIndex = GetPredictedPaletteIndex(targetBone, palette, lugares, pendingPaletteBones)
             If targetIndex < 0 Then
                 If allowPaletteExpansion Then
                     If SkeletonInstance.Default.IsInjectedBone(targetBone) Then targetBone = FindNearestNonInjectedAncestor(targetBone)
@@ -331,17 +426,21 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
                         Return Nothing
                     End If
                     If pendingPaletteSet.Add(targetBone) Then pendingPaletteBones.Add(targetBone)
-                    targetIndex = GetPredictedPaletteIndex(targetBone, palette, pendingPaletteBones)
+                    targetIndex = GetPredictedPaletteIndex(targetBone, palette, lugares, pendingPaletteBones)
                 Else
                     Dim fallback = FindNearestBoneInSet(targetBone, palette.Keys.Concat(pendingPaletteBones))
                     If String.IsNullOrWhiteSpace(fallback) Then
                         report = $"Shape '{shape.Target}' needs bone '{targetBone}' in the palette, but phase 1 is not allowed to add bones."
                         Return Nothing
                     End If
-                    targetIndex = GetPredictedPaletteIndex(fallback, palette, pendingPaletteBones)
+                    targetIndex = GetPredictedPaletteIndex(fallback, palette, lugares, pendingPaletteBones)
                 End If
             End If
 
+            If targetIndex >= lugares AndAlso Not EntraEnLaPaleta(shape, targetIndex + 1) Then
+                report = $"Shape '{shape.Target}' would need more than the {EngineSkinLaw.MaxPaletteBones(shape.ParentSliderSet.NIFContent)} bones the game takes per shape."
+                Return Nothing
+            End If
             If targetIndex < 0 OrElse targetIndex > Byte.MaxValue Then
                 report = $"The palette index resolved for bone '{targetBone}' is invalid."
                 Return Nothing
@@ -471,8 +570,8 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
                 ' Build parallel arrays of bone names and their stored skin transforms for ancestor lookup.
                 Dim boneIndices = skin.Bones.Indices.ToList()
                 For i = 0 To Math.Min(boneIndices.Count, existingBoneData.BoneList.Count) - 1
-                    Dim node = TryCast(shape.ParentSliderSet.NIFContent.Blocks(boneIndices(i)), NiNode)
-                    If node Is Nothing OrElse node.Name Is Nothing Then Continue For
+                    Dim node = NodoDelLugar(shape, boneIndices(i))
+                    If node?.Name Is Nothing Then Continue For
                     Dim bt = existingBoneData.BoneList(i)
                     existingNames.Add(node.Name.String)
                     existingTrans.Add(New Transform_Class With {.Translation = bt.Translation, .Rotation = bt.Rotation, .Scale = bt.Scale})
@@ -480,7 +579,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
             End If
         End If
 
-        Dim localSkin = BuildLocalSkinTransformForAddedBaseBone(shape, nifShape, boneName, existingNames, existingTrans)
+        Dim localSkin = BuildLocalSkinTransformForAddedBaseBone(shape.ParentSliderSet.NIFContent, boneName, existingNames, existingTrans)
         Return New BSSkinBoneTrans With {
             .BoundingSphere = templateSphere,
             .Rotation = localSkin.Rotation,
@@ -500,8 +599,8 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
                 templateSphere = existingSkinData.BoneList(0).BoundingSphere
                 Dim boneIndices = skin.Bones.Indices.ToList()
                 For i = 0 To Math.Min(boneIndices.Count, existingSkinData.BoneList.Count) - 1
-                    Dim node = TryCast(shape.ParentSliderSet.NIFContent.Blocks(boneIndices(i)), NiNode)
-                    If node Is Nothing OrElse node.Name Is Nothing Then Continue For
+                    Dim node = NodoDelLugar(shape, boneIndices(i))
+                    If node?.Name Is Nothing Then Continue For
                     Dim st = existingSkinData.BoneList(i).SkinTransform
                     existingNames.Add(node.Name.String)
                     existingTrans.Add(New Transform_Class With {.Translation = st.Translation, .Rotation = st.Rotation, .Scale = st.Scale})
@@ -509,7 +608,7 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
             End If
         End If
 
-        Dim localSkin = BuildLocalSkinTransformForAddedBaseBone(shape, nifShape, boneName, existingNames, existingTrans)
+        Dim localSkin = BuildLocalSkinTransformForAddedBaseBone(shape.ParentSliderSet.NIFContent, boneName, existingNames, existingTrans)
         Return New BoneData With {
             .BoundingSphere = templateSphere,
             .SkinTransform = New NiTransform With {
@@ -533,45 +632,36 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
     '''   we want matsBind_new = matsBind_anchor (an existing palette entry)
     '''   ⇒ stored_new = inv(bindT_new) ∘ (bindT_anchor ∘ stored_anchor)
     ''' </summary>
-    Private Shared Function BuildLocalSkinTransformForAddedBaseBone(shape As Shape_class,
-                                                                    nifShape As INiShape,
+    Private Shared Function BuildLocalSkinTransformForAddedBaseBone(nif As Nifcontent_Class_Manolo,
                                                                     boneName As String,
                                                                     existingPaletteBoneNames As List(Of String),
                                                                     existingPaletteBoneTrans As List(Of Transform_Class)) As Transform_Class
-        Dim bindBoneNew As HierarchiBone_class = Nothing
-        If SkeletonInstance.Default.SkeletonDictionary.TryGetValue(boneName, bindBoneNew) = False OrElse bindBoneNew Is Nothing Then
-            Return New Transform_Class()
-        End If
+        Dim bindNew = BindDe(nif, boneName)
+        If bindNew Is Nothing Then Return New Transform_Class()
 
-        ' Pick the first palette entry whose bone is in the skeleton dictionary as the anchor.
-        Dim anchorIdx As Integer = -1
-        Dim anchorBindBone As HierarchiBone_class = Nothing
-        For i = 0 To existingPaletteBoneNames.Count - 1
-            Dim bb As HierarchiBone_class = Nothing
-            If SkeletonInstance.Default.SkeletonDictionary.TryGetValue(existingPaletteBoneNames(i), bb) AndAlso bb IsNot Nothing Then
-                anchorIdx = i
-                anchorBindBone = bb
-                Exit For
-            End If
-        Next
-
-        If anchorIdx < 0 OrElse anchorBindBone Is Nothing Then
-            ' No anchor: fall back to identity (rare — happens only if the shape has no
-            ' bones in common with the skeleton dictionary).
-            Return New Transform_Class()
-        End If
+        ' Pick the first palette entry whose bone is in the skeleton dictionary as the anchor; with none in it, the first the NIF has.
+        Dim anchorIdx = existingPaletteBoneNames.FindIndex(Function(n) SkeletonInstance.Default.SkeletonDictionary.ContainsKey(n))
+        If anchorIdx < 0 Then anchorIdx = existingPaletteBoneNames.FindIndex(Function(n) BindDe(nif, n) IsNot Nothing)
+        If anchorIdx < 0 Then Return New Transform_Class()
+        Dim anchorBind = BindDe(nif, existingPaletteBoneNames(anchorIdx))
 
         ' matsBind_anchor = bindT_anchor ∘ stored_anchor (the matrix the renderer computes for the anchor).
         ' We want matsBind_new = matsBind_anchor so the new bone composes vertices into the same
         ' shape-coordinate frame ⇒ stored_new = inv(bindT_new) ∘ matsBind_anchor.
         ' pre-S7 paso 14c (F1-6, C3; propuesta §2.4 role (f)): the product by the skeleton's game's operator* (Transform_Class.ComposeDelMotor,
         ' as the skeleton's chains, SkinningHelper.MovedBoneWorld); the solve below (an inverse, role (e)) stays the app's algebra
-        Dim matsBindAnchor = anchorBindBone.OriginalGetGlobalTransform.ComposeDelMotor(existingPaletteBoneTrans(anchorIdx), SkeletonInstance.Default.JuegoDelEsqueleto)
+        Dim matsBindAnchor = anchorBind.ComposeDelMotor(existingPaletteBoneTrans(anchorIdx), SkeletonInstance.Default.JuegoDelEsqueleto)
 #If DEBUG Then
         ' EspacioDeShapeGate [pwc-bind]'s directed mutant: the app's ComposeTransforms in place of the engine's product (before paso 14c)
-        If WM_RenderExtensions.GateMutantOn("pwc-app-product") Then matsBindAnchor = anchorBindBone.OriginalGetGlobalTransform.ComposeTransforms(existingPaletteBoneTrans(anchorIdx))
+        If WM_RenderExtensions.GateMutantOn("pwc-app-product") Then matsBindAnchor = anchorBind.ComposeTransforms(existingPaletteBoneTrans(anchorIdx))
 #End If
-        Return bindBoneNew.OriginalGetGlobalTransform.Inverse.ComposeTransforms(matsBindAnchor)
+        Return bindNew.Inverse.ComposeTransforms(matsBindAnchor)
+    End Function
+
+    ''' <summary>The bind world the render takes for that bone of <paramref name="nif"/>; Nothing: it has no node of that name.</summary>
+    Private Shared Function BindDe(nif As Nifcontent_Class_Manolo, hueso As String) As Transform_Class
+        Dim nodo = nif.FindBlockByName(Of NiNode)(hueso)
+        Return If(nodo Is Nothing, Nothing, SkeletonInstance.Default.MundoDeReposo(nodo, nif))
     End Function
 
     Private Shared Function TryResolveShapeContext(shape As Shape_class, ByRef context As ShapeAccessContext, ByRef report As String) As Boolean
@@ -632,6 +722,23 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         Return TryCast(shape.ParentSliderSet.NIFContent.GetBlock(nifShape.SkinInstanceRef), INiSkin)   ' a link to no block of the file: no skin, not an exception
     End Function
 
+    ''' <summary>The game takes a shape with that many bones.</summary>
+    Private Shared Function EntraEnLaPaleta(shape As Shape_class, huesos As Integer) As Boolean
+        ' WmMismaEscenaGate --layering [palette-limit]'s mutant: what the index's byte can name.
+        If WM_RenderExtensions.GateMutantOn("pwc-palette-byte") Then Return huesos <= Byte.MaxValue + 1
+        Return EngineSkinLaw.PaletteFits(shape.ParentSliderSet.NIFContent, huesos)
+    End Function
+
+    ''' <summary>The bone a place of the palette names; Nothing: its link is -1, past the file, or to a block that is not a node.</summary>
+    Private Shared Function NodoDelLugar(shape As Shape_class, enlace As Integer) As NiNode
+        Dim bloques = shape.ParentSliderSet.NIFContent.Blocks
+#If DEBUG Then
+        ' WmMismaEscenaGate --layering [palette-gap]'s mutant: the link read without looking at where it goes (the package's Build...ForAddedBaseBone threw on a -1).
+        If WM_RenderExtensions.GateMutantOn("pwc-link-unchecked") Then Return TryCast(bloques(enlace), NiNode)
+#End If
+        Return If(enlace >= 0 AndAlso enlace < bloques.Count, TryCast(bloques(enlace), NiNode), Nothing)
+    End Function
+
     Private Shared Function GetShapeBoneNames(shape As Shape_class, Optional nifShape As INiShape = Nothing) As List(Of String)
         Dim boneNames As New List(Of String)
         If shape Is Nothing OrElse shape.ParentSliderSet Is Nothing OrElse shape.ParentSliderSet.NIFContent Is Nothing Then Return boneNames
@@ -641,10 +748,13 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         If skin Is Nothing OrElse skin.Bones Is Nothing Then Return boneNames
 
         For Each boneIndex In skin.Bones.Indices
-            If boneIndex < 0 OrElse boneIndex >= shape.ParentSliderSet.NIFContent.Blocks.Count Then Continue For
-            Dim node = TryCast(shape.ParentSliderSet.NIFContent.Blocks(boneIndex), NiNode)
-            If node Is Nothing OrElse node.Name Is Nothing Then Continue For
-            boneNames.Add(node.Name.String)
+            ' A place that names no bone keeps its place: the position in this list IS the palette index.
+            Dim node = NodoDelLugar(shape, boneIndex)
+#If DEBUG Then
+            ' WmMismaEscenaGate --layering [palette-gap]'s mutant: a place with no named bone is left out of the list, as before 28-dec-2026.
+            If WM_RenderExtensions.GateMutantOn("pwc-names-skip") AndAlso node?.Name?.String Is Nothing Then Continue For
+#End If
+            boneNames.Add(If(node?.Name?.String, ""))
         Next
 
         Return boneNames
@@ -787,14 +897,16 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         Return ""
     End Function
 
+    ''' <param name="lugares">Cuantos lugares tiene hoy la paleta, tambien los sin nombre o repetidos, que <paramref name="palette"/> no trae: los agregados van despues.</param>
     Private Shared Function GetPredictedPaletteIndex(boneName As String,
                                                      palette As Dictionary(Of String, Integer),
+                                                     lugares As Integer,
                                                      pendingPaletteBones As List(Of String)) As Integer
         Dim direct As Integer
         If palette.TryGetValue(boneName, direct) Then Return direct
 
         For i = 0 To pendingPaletteBones.Count - 1
-            If String.Equals(pendingPaletteBones(i), boneName, StringComparison.OrdinalIgnoreCase) Then Return palette.Count + i
+            If String.Equals(pendingPaletteBones(i), boneName, StringComparison.OrdinalIgnoreCase) Then Return If(WM_RenderExtensions.GateMutantOn("pwc-palette-count"), palette.Count, lugares) + i
         Next
 
         Return -1
@@ -940,6 +1052,8 @@ Public NotInheritable Class PhysicsWeightCollapseHelper
         Public Property AllVertexInfluences As List(Of List(Of VertexInfluence))
         Public ReadOnly Property MissingPaletteBones As New List(Of String)
         Public ReadOnly Property RewrittenVertexIndices As New List(Of Integer)
+        ''' <summary>Only those are written: the others keep the bytes they had.</summary>
+        Public Property SoloLosReescritos As Boolean
     End Class
 
     Private Structure VertexInfluence

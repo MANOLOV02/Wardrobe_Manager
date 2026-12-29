@@ -3403,6 +3403,13 @@ Public Class SliderSet_Class
     ''' valor" se codificaban igual (sidecar ausente) y la autodetección resucitaba el 0.</summary>
     Public Property HighHeelAuthored As Boolean = False
     Public Property ShapeDataLoaded As Boolean = False
+
+    ''' <summary>LayeringSession: los pesos de hueso que tenia cada forma (por target) antes de que la herramienta de capas le copiara los de la
+    ''' prenda de encima. En memoria: volver a correrla parte de estos; al recargar el proyecto se pierden y los guardados son los originales.</summary>
+    Friend ReadOnly Property LayeringPesosOriginales As New Dictionary(Of String, LayeringSession.PesosCopiados)(StringComparer.OrdinalIgnoreCase)
+    ''' <summary>LayeringSession: el orden y el papel que el usuario le dio a cada forma (por target) la ultima vez, para volver a abrir la ventana igual. En memoria:
+    ''' dura lo que el proyecto abierto en el editor.</summary>
+    Friend Property LayeringPapeles As New Dictionary(Of String, LayeringSession.Papel)(StringComparer.OrdinalIgnoreCase)
     Public Property LastShapeDataSignature As String = ""
     Public Property LastShapeDataAccessUtc As Date = Date.MinValue
     Public Property LastProjectFileSignature As String = ""
@@ -4211,7 +4218,8 @@ Public Class SliderSet_Class
     ''' <b>CARGAR</b> un NIF de ese tamaño: <b>486 ms</b>, y <c>Merge_Proyecto</c> carga el source en CADA
     ''' iteración. La instantánea completa sale <b>x1,25</b> de esa operación que el merge ya paga — del
     ''' orden del flujo, no un costo nuevo de otra magnitud.</para></summary>
-    Friend Function TomarInstantanea() As InstantaneaDeMerge
+    ''' <param name="normalizar">False = el NIF vivo no cambia al fotografiarlo (<c>Save_To_Bytes_Manolo</c>): para quien puede terminar sin tocar el proyecto.</param>
+    Friend Function TomarInstantanea(Optional normalizar As Boolean = True) As InstantaneaDeMerge
         Dim inst As New InstantaneaDeMerge With {
             .NodoPrevio = Nodo.CloneNode(True),
             .Altura = HighHeelHeight,
@@ -4228,7 +4236,7 @@ Public Class SliderSet_Class
         ' El NIF es lo caro y por eso está justificado arriba con la medición.
         Try
             If NIFContent IsNot Nothing AndAlso NIFContent.Blocks IsNot Nothing Then
-                inst.NifBytes = NIFContent.Save_To_Bytes_Manolo()
+                inst.NifBytes = NIFContent.Save_To_Bytes_Manolo(normalizar)
             End If
         Catch ex As Exception
             ' Sin bytes del NIF la restauración deja la geometría como esté y lo DICE: es peor callarlo.
@@ -4249,14 +4257,18 @@ Public Class SliderSet_Class
     ''' <para>⛔ NO TIRA. Se la llama desde un <c>Finally</c> mientras puede haber una excepción original en
     ''' vuelo, y una excepción acá la reemplazaría —el usuario perdería la causa real—. Misma ley que el
     ''' <c>Dispose</c> del lote.</para></summary>
-    Friend Sub RestaurarDesde(inst As InstantaneaDeMerge)
-        If inst Is Nothing Then Return
+    ''' <returns>False: no se pudo, y el proyecto quedó a medias.</returns>
+    Friend Function RestaurarDesde(inst As InstantaneaDeMerge) As Boolean
+        If inst Is Nothing Then Return False
         Try
             WM_RenderExtensions.ReleaseViewsOf(Me)
-            Dim padre = Nodo.ParentNode
-            If padre IsNot Nothing AndAlso inst.NodoPrevio IsNot Nothing Then
-                padre.ReplaceChild(inst.NodoPrevio, Nodo)
-                Nodo = inst.NodoPrevio
+            ' Una copia del nodo guardado: la instantanea puede servir mas de una vez. El del editor es un clon que no cuelga del documento hasta que se guarda: tambien vuelve.
+            Dim previo = inst.NodoPrevio?.CloneNode(True)
+            If WM_RenderExtensions.GateMutantOn("layering-restore-fails") Then Throw New InvalidOperationException("the gate's failure")
+            If WM_RenderExtensions.GateMutantOn("restore-attached-only") AndAlso Nodo.ParentNode Is Nothing Then previo = Nothing
+            If previo IsNot Nothing Then
+                Nodo.ParentNode?.ReplaceChild(previo, Nodo)
+                Nodo = previo
             End If
             Lee_SlidersAndShapes()
             InvalidateAllLookupCaches()
@@ -4289,11 +4301,13 @@ Public Class SliderSet_Class
             ' `Merge_Proyecto` del bucle la encuentra usable.
             ShapeDataLoaded = True
             SetAsideUntakenShapes()
+            Return True
         Catch ex As Exception
             Dim m = ex.Message
             Logger.LogLazy(Function() $"[MERGE] no pude restaurar la madre en memoria tras un merge fallido: {m}")
+            Return False
         End Try
-    End Sub
+    End Function
 
     Public Sub Lee_SlidersAndShapes()
         _slidersVersion += 1

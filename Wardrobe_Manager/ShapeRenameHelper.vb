@@ -243,6 +243,11 @@ Public NotInheritable Class ShapeRenameHelper
             r.EntradasPalette += a.Palette
         Next
 
+        ' Lo que la herramienta de capas recuerda de esta forma (sus pesos de antes, su lugar en el orden) la sigue.
+        Dim viejoTarget = shape.Target, pesosDeAntes As LayeringSession.PesosCopiados = Nothing, papel As LayeringSession.Papel = Nothing
+        If ss.LayeringPesosOriginales.Remove(viejoTarget, pesosDeAntes) Then ss.LayeringPesosOriginales(nuevo) = pesosDeAntes
+        If ss.LayeringPapeles.Remove(viejoTarget, papel) Then ss.LayeringPapeles(nuevo) = papel
+
         shape.Nombre = nuevo
         shape.Target = nuevo
 
@@ -325,12 +330,13 @@ Public NotInheritable Class ShapeRenameHelper
         Return r
     End Function
 
-    ''' <summary>⛔ SEDE ÚNICA de lo que hacen zap, Conform y Merge antes de escribir datos de slider en una shape de un proyecto que trae nombres
+    ''' <summary>⛔ SEDE ÚNICA de lo que hacen zap, Conform, Merge y la herramienta de capas antes de escribir datos de slider en una shape de un proyecto que trae nombres
     ''' repetidos: el .osp y el .osd los guardan por nombre, y ese nombre es de la primera (<see cref="Shape_class.SusDatosPorNombre"/>). Si
     ''' <paramref name="shape"/> no es la primera y el proyecto tiene algún slider o zap, ofrece renombrarla; si no es posible, dice el motivo.</summary>
+    ''' <param name="creaSliders">El gesto crea los sliders que escribe (la herramienta de capas): se ofrece aunque el proyecto no tenga ninguno.</param>
     ''' <returns>Sigue: el gesto puede seguir. Renombrada: aceptado y hecho (el llamador actualiza su lista y marca la edición).</returns>
-    Public Shared Function OfrecerRenombre(shape As Shape_class, ss As SliderSet_Class) As (Sigue As Boolean, Renombrada As Boolean)
-        If shape.SusDatosPorNombre OrElse ss.Sliders.Count = 0 Then Return (True, False)
+    Public Shared Function OfrecerRenombre(shape As Shape_class, ss As SliderSet_Class, Optional creaSliders As Boolean = False) As (Sigue As Boolean, Renombrada As Boolean)
+        If shape.SusDatosPorNombre OrElse (ss.Sliders.Count = 0 AndAlso Not creaSliders) Then Return (True, False)
         Dim enUso = NombresEnUso(ss)
         Dim nuevo = SliderSet_Class.PrimerNombreLibre(shape.Nombre, 1, Function(n) Not enUso.Contains(n))
         Dim motivo = MotivoParaNoRenombrar(shape, ss, nuevo)

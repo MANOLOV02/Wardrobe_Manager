@@ -69,6 +69,8 @@ Public Class WM_Config
     Public Property OSExePath_FO4 As String = ""
     Public Property OSExePath_SSE As String = ""
     Public Property Bodytipe As SliderSize = SliderSize.Default
+    ''' <summary>What was chosen the last time in Layers and Occlusion.</summary>
+    Public Property Layering As New LayeringOptions
     Public Property Default_Preset As String = ""
     Public Property Settings_Build As BuildSettings = Default_Build_Settings()
     Public Property Setting_Fix_Uncloned As Boolean = True
@@ -290,6 +292,9 @@ Public Class WM_Config
             ' First run after migration: try to pull WM properties from legacy config.json
             MigrateFromLegacyConfig()
         End If
+
+        ' "null" in the file is not a set of options.
+        Current.Layering = LayeringOptions.Completas(Current.Layering)
 
         ' The file-name list and its parallel clonable-flag list are (de)serialized independently,
         ' so a hand-edited or partially-written config can leave them at different lengths. Every
