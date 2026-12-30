@@ -18,6 +18,8 @@ Public Class Editor_Form
     Friend ReadOnly MaterialesGuardados As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
 
     Private _OriginalSlider As SliderSet_Class = Nothing
+    ''' <summary>ModelSpaceNormals of each shape's material when the project was opened: what Save compares with to warn.</summary>
+    Private _msnAlAbrir As New Dictionary(Of Shape_class, Boolean?)
     Private Last_BMP_Name As String = ""
     Private Last_BMP As Bitmap = Nothing
     Public Property Selected_Slider As SliderSet_Class = Nothing
@@ -51,11 +53,18 @@ Public Class Editor_Form
         End Get
     End Property
 
+    ''' <summary>The project changed: every gesture that changes what Save writes comes here. Showing it - opening it, choosing a shape or a zap, reading the
+    ''' material of the shape - changes nothing and does not (<see cref="ActualizarBotonesDeEdicion"/>).</summary>
     Private Sub Iniciado_Edit()
         If _Editando = False Then
             _Editando = True
             RaiseEvent Edit_Begun()
         End If
+        ActualizarBotonesDeEdicion()
+    End Sub
+
+    ''' <summary>Which buttons are on, for the project (edited or not) and the material of the chosen shape (changed since it was read or not).</summary>
+    Private Sub ActualizarBotonesDeEdicion()
         ' Dirty tracking: the wrapper takes a Clone snapshot at every Load/Save (ClearDirty)
         ' and IsDirty() diffs current state vs snapshot via GetDifferences (which respects
         ' AreEquivalentGrayscaleScale tolerance for slot-equivalent palette scales). Net-zero
@@ -120,11 +129,7 @@ Public Class Editor_Form
     ''' bindeado el PropertyGrid).</para></summary>
     Private Sub EpilogoHelper(shaderAntes As INiShader)
         If Not Object.ReferenceEquals(shaderAntes, Selected_Shape.RelatedNifShader) Then
-            ' ⛔ La clave es la MISMA expresion que usa el lector (Shape_class.RelatedMaterial):
-            ' BaseMaterials no tiene comparer, o sea case-SENSITIVE, mientras los caches de shape son
-            ' OrdinalIgnoreCase. Usar Nombre compilaria y dejaria el refresco en un no-op mudo.
-            Dim nif = Selected_Shape.ParentSliderSet.NIFContent
-            nif.BaseMaterials(Selected_Shape.RelatedNifShape.Name.String) = nif.GetRelatedMaterial(Selected_Shape.RelatedNifShape)
+            Selected_Shape.ParentSliderSet.NIFContent.ReleerMaterial(Selected_Shape.RelatedNifShape)
             If Not WM_RenderExtensions.GateMutantOn("ed10-block-not-noted") Then AnotarBloques()
             Lee_Materials()
         End If
@@ -1116,6 +1121,7 @@ Public Class Editor_Form
         ComboBoxSize.SelectedIndex = WM_Config.Current.Bodytipe
         Selected_size = EffectiveSize(WM_Config.Current.Bodytipe)
         Selected_Slider = clone
+        _msnAlAbrir = clone.Shapes.ToDictionary(Function(s) s, Function(s) s.RelatedMaterial?.material?.ModelSpaceNormals)
         ComboBoxPresets.Items.Clear()
         ComboBoxPoses.Items.Clear()
         ComboBoxPresets.Items.AddRange(WM_SliderPresets.Presets.Select(Function(pf) pf.Key).Order.ToArray)
@@ -1183,8 +1189,8 @@ Public Class Editor_Form
         _Editando = False
     End Sub
     Private Sub ComboBoxShapes_SelectedIndexChanged(sender As Object, e As EventArgs) Handles ComboBoxShapes.SelectedIndexChanged
-        Selected_Shape = Selected_Slider.Shapes.Where(Function(pf) pf.Nombre.Equals(ComboBoxShapes.SelectedItem.ToString, StringComparison.OrdinalIgnoreCase)).FirstOrDefault
-
+        ' By position: the list is Selected_Slider.Shapes, in order, and two of them can have one name.
+        Selected_Shape = Selected_Slider.Shapes(ComboBoxShapes.SelectedIndex)
 
         RenderCheckWeights.Checked = Selected_Shape.ShowWeight
         RenderCheckcolors.Checked = Selected_Shape.IR_Geometry.HasVertexColors
@@ -1226,7 +1232,19 @@ Public Class Editor_Form
         End If
         LabelSkeletonOffset.Text = texto
     End Sub
+    ''' <summary>Lee_Materials is filling the list: its selection is the material the shape has, not another one the user chose.</summary>
+    Private _leyendoMateriales As Boolean = False
+
     Private Sub Lee_Materials()
+        _leyendoMateriales = True
+        Try
+            LlenarMateriales()
+        Finally
+            _leyendoMateriales = False
+        End Try
+    End Sub
+
+    Private Sub LlenarMateriales()
         Dim idx As Integer
         Dim prefix = MaterialsPrefix
         ComboBoxMaterials.Items.Clear()
@@ -1238,16 +1256,19 @@ Public Class Editor_Form
             Dim ext As String = IO.Path.GetExtension(fil)
             Dim pathtxt = prefix + path
             If pathtxt.EndsWith("\"c) Then pathtxt = pathtxt.Substring(0, pathtxt.Length - 1)
-            MaterialPathTextbox.Text = pathtxt
-            If fil <> "" Then ComboBoxMaterials.Items.AddRange(FilesDictionary_class.GetFileNamesInDirectory(pathtxt, New String() {ext}))
-            idx = ComboBoxMaterials.FindStringExact(fil)
-            If idx <> -1 Then ComboBoxMaterials.SelectedIndex = idx Else If ComboBoxMaterials.Items.Count > 0 Then ComboBoxMaterials.SelectedIndex = 0
-            If relativeMaterialPath = "" OrElse idx = -1 Then
+            Dim archivos As String() = If(fil = "", Array.Empty(Of String)(), FilesDictionary_class.GetFileNamesInDirectory(pathtxt, New String() {ext}))
+            idx = Array.FindIndex(archivos, Function(a) String.Equals(a, fil, StringComparison.OrdinalIgnoreCase))
+            If idx = -1 Then
+                ' No material file, or one that is not there: what the shape has is what its block gives, under the name the NIF carries (GetRelatedMaterial).
+                ' Choosing another file of that folder would give it to the shape.
                 MaterialPathTextbox.Text = prefix
                 ComboBoxMaterials.Items.Add("Embedded")
                 ComboBoxMaterials.SelectedIndex = 0
                 Exit Sub
             End If
+            MaterialPathTextbox.Text = pathtxt
+            ComboBoxMaterials.Items.AddRange(archivos)
+            ComboBoxMaterials.SelectedIndex = idx
         End If
     End Sub
     Private Sub AnotarBloques()
@@ -1408,8 +1429,9 @@ Public Class Editor_Form
         If IsNothing(ComboBoxMaterials.SelectedItem) Then Exit Sub
         ButonMatBackToOriginal.Enabled = MaterialPathTextbox.Text.Contains("ManoloCloned\", StringComparison.OrdinalIgnoreCase)
         Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
-        Iniciado_Edit()
+        If Not _leyendoMateriales Then Iniciado_Edit()
     End Sub
+    ''' <summary>Reads the material of the chosen shape again and shows it. Whoever changes which one it is marks the project (Iniciado_Edit).</summary>
     Private Sub Lee_Comboselected_Material(fullpath As String)
         ' E10 (23-dic): releer el material descarta lo editado, tambien la transparencia que la grilla ya escribio en el bloque.
         If _bloquesAnotados IsNot Nothing AndAlso Not WM_RenderExtensions.GateMutantOn("ed10-alpha-not-restored") Then Selected_Slider.NIFContent.ReponerAlpha(_bloquesAnotados)
@@ -1428,13 +1450,13 @@ Public Class Editor_Form
             ' colision de HDT-SMP pasaba a verse in-game. La unica via a un shader es el boton
             ' "Convert to renderable shape", a pedido explicito.
             ' ⛔ Exit Sub, NO seguir: dos lineas mas abajo se desreferencia RelatedNifShader sin guard.
-            ' ⛔ ACOPLADO con Iniciado_Edit: esto deja Selected_Material en el New descartable de arriba,
-            ' medio inicializado, y eso es seguro SOLO porque Iniciado_Edit deshabilita GroupBox1 a
+            ' ⛔ ACOPLADO con ActualizarBotonesDeEdicion: esto deja Selected_Material en el New descartable de arriba,
+            ' medio inicializado, y eso es seguro SOLO porque ActualizarBotonesDeEdicion deshabilita GroupBox1 a
             ' continuacion. Las dos mitades entran juntas o ninguna.
             ' De paso cubre RelatedNifShape Is Nothing: GetShader(null) devuelve null, y la linea de
             ' abajo lo desreferenciaba.
             PropertyGrid1.SelectedObject = Nothing
-            Iniciado_Edit()
+            ActualizarBotonesDeEdicion()
             Exit Sub
         End If
         Select Case Selected_Shape.RelatedNifShader.GetType
@@ -1498,7 +1520,7 @@ Public Class Editor_Form
         End If
         Update_Grayscale()
         EditPreviewControl.ForceRerender(RenderDirtyFlags.Textures)
-        Iniciado_Edit()
+        ActualizarBotonesDeEdicion()
     End Sub
     Private Sub CheckBox2_CheckedChanged(sender As Object, e As EventArgs) Handles CheckBox2.CheckedChanged
         PropertyGrid1.Enabled = CheckBox2.Checked And CheckBox2.Enabled
@@ -1558,6 +1580,41 @@ Public Class Editor_Form
         RequestPreviewRedraw()
     End Sub
 
+    ''' <summary>Lo que hay en memoria quedo a medio escribir y no se puede volver atras: se descarta y se cierra el editor (Remove Physics, y la herramienta de capas cuando tampoco pudo volver a
+    ''' como estaba). Cerrar es lo unico consistente: sin la shapedata, el primer Save del editor abierto revienta.</summary>
+    Private Sub DescartaYCierra(motivo As String, titulo As String)
+        ' ⛔ PRIMERO SE APAGA EL PREVIEW, DESPUES SE DESCARGA, Y RECIEN AHI SE HABLA.
+        ' `MsgBox` corre un loop de mensajes anidado, asi que entre el `Clear()` del NIF y
+        ' el `Close()` entra un WM_PAINT y el control dibuja contra shapedata ya liberada
+        ' (`RelatedNifShape`/`RelatedMaterial` en Nothing). El propio `EditorControl_Closing`
+        ' apaga `AllowMask`/`Enabled` ANTES de limpiar, y `RememberLoadedShapeDataSlot` se
+        ' niega a evictar un sliderset en pantalla justo porque sus VBOs dependen de
+        ' que la shapedata siga viva. Este camino la descargaba a mano, salteando esa red.
+        ' ⛔ `BeginTeardown()`, NO `Enabled = False` NI `AllowMask` (copiando lo que hace
+        ' `EditorControl_Closing` no alcanza): `OnPaint` (Render.vb) está gateado por
+        ' `_isTearingDown OrElse IsDisposed OrElse Disposing` — ni `Enabled` ni `AllowMask`
+        ' lo tocan, y en WinForms un control
+        ' deshabilitado SIGUE recibiendo WM_PAINT. `BeginTeardown` levanta ese flag y ademas
+        ' para el RenderTimer; su propio doc describe justo este caso ("paints queued by the
+        ' safety-repaint heartbeat cannot drain mid-teardown"). Es idempotente, asi que el
+        ' `Clean()` del cierre lo vuelve a llamar sin problema.
+        If EditPreviewControl IsNot Nothing AndAlso Not EditPreviewControl.IsDisposed Then
+            EditPreviewControl.BeginTeardown()
+        End If
+        Selected_Slider.UnloadShapeData(False)
+        Selected_Slider.ShapeDataLoaded = False
+        Selected_Slider.LastShapeDataSignature = ""
+        MsgBox(motivo & Environment.NewLine & Environment.NewLine &
+               "The mesh was left partially rewritten in memory and has been discarded. " &
+               "The editor will close; reopen the project to continue from the saved data.",
+               vbExclamation, titulo)
+        ' Sin esto el cierre sale por Abort y `Open_Editor` NO llama a `selected.Reload(...)`:
+        ' quedaria el DOM del .osp con las ediciones del usuario contra la shapedata vaciada,
+        ' y el preview principal mostrando la malla vieja.
+        ForzarRecargaAlCerrar = True
+        Me.Close()
+    End Sub
+
     Private Sub ButtonRemovePhysics_Click(sender As Object, e As EventArgs) Handles ButtonRemovePhysics.Click
         If MsgBox("This cant be undone, do you want to delete all physics", vbYesNo, "Remove Physics") = MsgBoxResult.Yes Then
             ' Weight collapse only makes sense for BSClothExtraData (FO4 and SSE vanilla Havok)
@@ -1610,36 +1667,7 @@ Public Class Editor_Form
                         ' Cerrar es lo único consistente: el NIF en memoria quedó a medio reescribir y no hay
                         ' rollback en el helper, así que la sesión de edición ya no es confiable. Al reabrir,
                         ' el proyecto se relee del disco intacto.
-                        ' ⛔ PRIMERO SE APAGA EL PREVIEW, DESPUES SE DESCARGA, Y RECIEN AHI SE HABLA.
-                        ' `MsgBox` corre un loop de mensajes anidado, asi que entre el `Clear()` del NIF y
-                        ' el `Close()` entra un WM_PAINT y el control dibuja contra shapedata ya liberada
-                        ' (`RelatedNifShape`/`RelatedMaterial` en Nothing). El propio `EditorControl_Closing`
-                        ' apaga `AllowMask`/`Enabled` ANTES de limpiar, y `RememberLoadedShapeDataSlot` se
-                        ' niega a evictar un sliderset en pantalla justo porque sus VBOs dependen de
-                        ' que la shapedata siga viva. Este camino la descargaba a mano, salteando esa red.
-                        ' ⛔ `BeginTeardown()`, NO `Enabled = False` NI `AllowMask` (copiando lo que hace
-                        ' `EditorControl_Closing` no alcanza): `OnPaint` (Render.vb) está gateado por
-                        ' `_isTearingDown OrElse IsDisposed OrElse Disposing` — ni `Enabled` ni `AllowMask`
-                        ' lo tocan, y en WinForms un control
-                        ' deshabilitado SIGUE recibiendo WM_PAINT. `BeginTeardown` levanta ese flag y ademas
-                        ' para el RenderTimer; su propio doc describe justo este caso ("paints queued by the
-                        ' safety-repaint heartbeat cannot drain mid-teardown"). Es idempotente, asi que el
-                        ' `Clean()` del cierre lo vuelve a llamar sin problema.
-                        If EditPreviewControl IsNot Nothing AndAlso Not EditPreviewControl.IsDisposed Then
-                            EditPreviewControl.BeginTeardown()
-                        End If
-                        Selected_Slider.UnloadShapeData(False)
-                        Selected_Slider.ShapeDataLoaded = False
-                        Selected_Slider.LastShapeDataSignature = ""
-                        MsgBox(report & Environment.NewLine & Environment.NewLine &
-                               "The mesh was left partially rewritten in memory and has been discarded. " &
-                               "The editor will close; reopen the project to continue from the saved data.",
-                               vbExclamation, "Remove Physics")
-                        ' Sin esto el cierre sale por Abort y `Open_Editor` NO llama a `selected.Reload(...)`:
-                        ' quedaria el DOM del .osp con las ediciones del usuario contra la shapedata vaciada,
-                        ' y el preview principal mostrando la malla vieja.
-                        ForzarRecargaAlCerrar = True
-                        Me.Close()
+                        DescartaYCierra(report, "Remove Physics")
                         Exit Sub
                     End If
                 End If
@@ -1689,24 +1717,23 @@ Public Class Editor_Form
     End Sub
     Private Sub Button3_Click(sender As Object, e As EventArgs) Handles ButtonSave.Click
         Try
+            ' The heels field commits its text when its Value is read: one left halfway (empty, a lone sign) goes back to its last value, as on leaving it.
+            Dim taconEscrito = HHNumericUpDown.Value
             If Revisa_Material() Then
             ' Check if ModelSpaceNormals changed for any shape — warn user before saving
-            Dim msnChangedShapes As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-            If _OriginalSlider IsNot Nothing Then
-                For Each shap In Selected_Slider.Shapes
-                    Dim currentMSN = shap.RelatedMaterial?.material?.ModelSpaceNormals
-                    Dim originalShape = _OriginalSlider.Shapes.FirstOrDefault(Function(s) s.Nombre.Equals(shap.Nombre, StringComparison.OrdinalIgnoreCase))
-                    Dim originalMSN = originalShape?.RelatedMaterial?.material?.ModelSpaceNormals
-                    If currentMSN IsNot Nothing AndAlso originalMSN IsNot Nothing AndAlso currentMSN <> originalMSN Then
-                        msnChangedShapes.Add(shap.Nombre)
-                    End If
-                Next
-                If msnChangedShapes.Count > 0 Then
-                    If MsgBox("ModelSpaceNormals changed for " & msnChangedShapes.Count.ToString & " shape(s). " &
-                              "This affects how normals are stored in the NIF. Are you sure you want to save?",
-                              vbYesNo + vbExclamation, "ModelSpaceNormals Changed") = MsgBoxResult.No Then
-                        Exit Sub
-                    End If
+            Dim msnChangedShapes = 0
+            For Each shap In Selected_Slider.Shapes
+                Dim currentMSN = shap.RelatedMaterial?.material?.ModelSpaceNormals
+                Dim originalMSN As Boolean? = Nothing
+                If _msnAlAbrir.TryGetValue(shap, originalMSN) AndAlso currentMSN IsNot Nothing AndAlso originalMSN IsNot Nothing AndAlso currentMSN <> originalMSN Then
+                    msnChangedShapes += 1
+                End If
+            Next
+            If msnChangedShapes > 0 Then
+                If MsgBox("ModelSpaceNormals changed for " & msnChangedShapes.ToString & " shape(s). " &
+                          "This affects how normals are stored in the NIF. Are you sure you want to save?",
+                          vbYesNo + vbExclamation, "ModelSpaceNormals Changed") = MsgBoxResult.No Then
+                    Exit Sub
                 End If
             End If
 
@@ -1899,7 +1926,7 @@ Public Class Editor_Form
                 MsgBox("Must save materials modification in " + shap.Nombre + " first", vbOKOnly + vbCritical, "Error")
                 Return False
             End If
-            Selected_Slider.NIFContent.SetRelatedMaterial(shap.RelatedNifShape, shap.RelatedMaterial.path, shap.RelatedMaterial.material)
+            Selected_Slider.NIFContent.SetRelatedMaterial(shap.RelatedNifShape)
         Next
         Return True
     End Function
@@ -1938,7 +1965,24 @@ Public Class Editor_Form
             EditPreviewControl.Model.FloorOffset = -Selected_Slider.HighHeelHeight
             Exit Sub
         End If
-        Selected_Slider.HighHeelHeight = HHNumericUpDown.Value
+        PonerTacon(HHNumericUpDown.Value)
+    End Sub
+
+    ''' <summary>The height as it is typed: the control gives its Value, and ValueChanged, only once the field is left. Value is not read here: reading it
+    ''' commits the text and rewrites it under the cursor. A text that is no number yet leaves the height as it is (Save commits the field).</summary>
+    Private Sub HHNumericUpDown_TextChanged(sender As Object, e As EventArgs) Handles HHNumericUpDown.TextChanged
+        If IsNothing(Selected_Slider) OrElse _SuppressHHEvent Then Exit Sub
+        Dim v As Decimal
+        If Not Decimal.TryParse(HHNumericUpDown.Text, Globalization.NumberStyles.Number, Globalization.CultureInfo.CurrentCulture, v) Then Exit Sub
+        v = ClampHH(v)
+        ' the control writing the height the project already has, with its decimals: nothing typed
+        If v = Math.Round(ClampHH(CDec(Selected_Slider.HighHeelHeight)), HHNumericUpDown.DecimalPlaces, MidpointRounding.AwayFromZero) Then Exit Sub
+        PonerTacon(v)
+    End Sub
+
+    ''' <summary>The user's height, to the project and to the view.</summary>
+    Private Sub PonerTacon(v As Decimal)
+        Selected_Slider.HighHeelHeight = v
         ' Edición REAL: de acá en adelante el valor es INTENCIÓN — un 0 explícito incluido — y deja
         ' de poder ser movido por la autodetección en la próxima carga.
         Selected_Slider.HighHeelAuthored = True
@@ -1947,14 +1991,17 @@ Public Class Editor_Form
         EditPreviewControl.RefreshRender()
     End Sub
 
-    Private Sub OutDirTextbox_TextChanged(sender As Object, e As EventArgs) Handles OutDirTextbox.Leave
-        If Selected_Slider.OutputPathValue <> OutDirTextbox.Text Then Iniciado_Edit()
+    ' As they are typed, not on leaving the field: Save is off until the project is marked, and a click on it while it is off takes no focus from the field.
+    Private Sub OutDirTextbox_TextChanged(sender As Object, e As EventArgs) Handles OutDirTextbox.TextChanged
+        If IsNothing(Selected_Slider) OrElse Selected_Slider.OutputPathValue = OutDirTextbox.Text Then Exit Sub
         Selected_Slider.OutputPathValue = OutDirTextbox.Text
+        Iniciado_Edit()
     End Sub
 
-    Private Sub OutFilTextbox_TextChanged(sender As Object, e As EventArgs) Handles OutFilTextbox.Leave
-        If Selected_Slider.OutputFileValue <> OutFilTextbox.Text Then Iniciado_Edit()
+    Private Sub OutFilTextbox_TextChanged(sender As Object, e As EventArgs) Handles OutFilTextbox.TextChanged
+        If IsNothing(Selected_Slider) OrElse Selected_Slider.OutputFileValue = OutFilTextbox.Text Then Exit Sub
         Selected_Slider.OutputFileValue = OutFilTextbox.Text
+        Iniciado_Edit()
     End Sub
     ''' <summary>THE EDITOR'S ONE PREVIEW CONTROL (ola 7g round 2, p7g-05; D:\WinTmp\rc\memdbg\informe.md). Created ONCE, by this field
     ''' initializer - it has to exist before InitializeComponent ends: the designer's RadioButton1.Checked = True reaches
@@ -2198,6 +2245,7 @@ Public Class Editor_Form
             ComboBoxMaterials.SelectedIndex = existingIdx
         End If
         Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
+        Iniciado_Edit()
     End Sub
 
     Private Sub ButtonMatSaveAs_Click(sender As Object, e As EventArgs) Handles ButtonMatSaveAs.Click
@@ -2248,6 +2296,7 @@ Public Class Editor_Form
                 Dim fullpath = FO4UnifiedMaterial_Class.CorrectMaterialPath(sel).StripPrefix(prefix)
                 Selected_Shape.RelatedMaterial.path = fullpath
                 Lee_Materials()
+                Iniciado_Edit()
             End If
         End Using
         If ComboBoxMaterials.SelectedItem IsNot Nothing AndAlso ComboBoxMaterials.SelectedItem.ToString() <> "" Then Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
@@ -2366,7 +2415,7 @@ Public Class Editor_Form
         _LastSliderLayoutSignature = ""
         Actualiza_Preset()
         Lee_Zaps()
-
+        Iniciado_Edit()
     End Sub
 
     Private Sub ZapLoad_Click(sender As Object, e As EventArgs) Handles ZapLoad.Click
@@ -2440,7 +2489,22 @@ Public Class Editor_Form
         Return blocks(0)
     End Function
 
+    ''' <summary>Zap, Conform, Merge and the layering tool ask here before they write slider data of <paramref name="shape"/> (ShapeRenameHelper.OfrecerRenombre). A
+    ''' rename the user accepts stays, whatever the gesture does next: the list shows it and the project is marked as edited.</summary>
+    ''' <returns>The gesture can go on.</returns>
+    ''' <param name="creaSliders">The gesture creates the sliders it writes: it asks also in a project with none.</param>
+    Private Function PuedeRecibirDatos(shape As Shape_class, Optional creaSliders As Boolean = False) As Boolean
+        Dim r = ShapeRenameHelper.OfrecerRenombre(shape, Selected_Slider, creaSliders)
+        If r.Renombrada Then
+            ' Text only, as the Rename button (ComboBoxItemHelper): the shape can be another than the selected one (Merge's target).
+            ComboBoxItemHelper.ReemplazarSinEvento(ComboBoxShapes, Selected_Slider.Shapes.IndexOf(shape), shape.Nombre, AddressOf ComboBoxShapes_SelectedIndexChanged)
+            Iniciado_Edit()
+        End If
+        Return r.Sigue
+    End Function
+
     Private Sub ZapInclude_Click(sender As Object, e As EventArgs) Handles ZapInclude.Click
+        If Not PuedeRecibirDatos(Selected_Shape) Then Exit Sub
         Iniciado_Edit()
         Dim VertsToInclude As New HashSet(Of Integer)
         VertsToInclude.UnionWith(Selected_Shape.MaskedVertices)
@@ -2536,6 +2600,7 @@ Public Class Editor_Form
     End Sub
 
     Private Sub ZapExclude_Click(sender As Object, e As EventArgs) Handles ZapExclude.Click
+        If Not PuedeRecibirDatos(Selected_Shape) Then Exit Sub
         Iniciado_Edit()
         Dim VertsToExclude As New HashSet(Of Integer)
         VertsToExclude.UnionWith(Selected_Shape.MaskedVertices)
@@ -2606,6 +2671,7 @@ Public Class Editor_Form
         Return SelectedZap.Datas.SelectMany(Function(pf) pf.RelatedOSDBlocks).SelectMany(Function(pf) pf.DataDiff).Select(Function(pq) CType(pq.Index, Integer))
     End Function
     Private Sub ButtonClearZap_Click(sender As Object, e As EventArgs) Handles ButtonClearZap.Click
+        If Not PuedeRecibirDatos(Selected_Shape) Then Exit Sub
         Iniciado_Edit()
         Dim VertsToExclude As New HashSet(Of Integer)
         VertsToExclude.UnionWith(Get_Zap_Verts)
@@ -3096,6 +3162,7 @@ Public Class Editor_Form
         Lee_Materials()
 
         Lee_Comboselected_Material(combinado.Correct_Path_Separator)
+        Iniciado_Edit()
     End Sub
 
     Private Sub Editor_Form_Load(sender As Object, e As EventArgs) Handles Me.Load
@@ -3313,14 +3380,13 @@ Public Class Editor_Form
     Private Sub Button7_Click_2(sender As Object, e As EventArgs) Handles Button7.Click
         Dim combinado = OutDirTextbox.Text.Replace("ManoloCloned\", "", StringComparison.OrdinalIgnoreCase)
         Dim fullpath = combinado.Correct_Path_Separator
-        OutDirTextbox.Text = fullpath
-        If Selected_Slider.OutputPathValue <> OutDirTextbox.Text Then Iniciado_Edit()
-        Selected_Slider.OutputPathValue = OutDirTextbox.Text
+        OutDirTextbox.Text = fullpath          ' its TextChanged gives it to the project
         Button7.Enabled = False
     End Sub
     Private Sub Button9_Click_1(sender As Object, e As EventArgs) Handles PoseUnBakeButton.Click
         If MsgBox("Are you sure you want to un-bake the pose in the mesh. This will modify the nif vertex positions", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             EditPreviewControl.Model.BakeOrInvertPose(True)
+            Iniciado_Edit()
             Process_render_Changes(True)
         End If
 
@@ -3356,6 +3422,7 @@ Public Class Editor_Form
     Private Sub PoseBakeButton_Click(sender As Object, e As EventArgs) Handles PoseBakeButton.Click
         If MsgBox("Are you sure you want to bake the pose in the mesh. This will modify the nif vertex positions", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             EditPreviewControl.Model.BakeOrInvertPose(False)
+            Iniciado_Edit()
             Process_render_Changes(True)
             Dim None_key1 = WM_SliderPresets.Poses.FirstOrDefault(Function(pf) pf.Value.Source = Poses_class.Pose_Source_Enum.None).Key
             If None_key1 IsNot Nothing Then ComboBoxPoses.SelectedIndex = ComboBoxPoses.Items.IndexOf(None_key1)
@@ -3365,6 +3432,7 @@ Public Class Editor_Form
     Private Sub PoseBakeShapeButton_Click(sender As Object, e As EventArgs) Handles PoseBakeShapeButton.Click
         If MsgBox("Are you sure you want to bake the pose in the shape. This will modify the shape vertex positions", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             EditPreviewControl.Model.BakeOrInvertPose(Selected_Shape, False)
+            Iniciado_Edit()
             Process_render_Changes(True)
             Dim None_key2 = WM_SliderPresets.Poses.FirstOrDefault(Function(pf) pf.Value.Source = Poses_class.Pose_Source_Enum.None).Key
             If None_key2 IsNot Nothing Then ComboBoxPoses.SelectedIndex = ComboBoxPoses.Items.IndexOf(None_key2)
@@ -3374,6 +3442,7 @@ Public Class Editor_Form
     Private Sub PoseUnBakeShapeButton_Click(sender As Object, e As EventArgs) Handles PoseUnBakeShapeButton.Click
         If MsgBox("Are you sure you want to un-bake the pose in the shape. This will modify the shape vertex positions", vbYesNo, "Warning") = MsgBoxResult.Yes Then
             EditPreviewControl.Model.BakeOrInvertPose(Selected_Shape, True)
+            Iniciado_Edit()
             Process_render_Changes(True)
         End If
 
@@ -3464,8 +3533,9 @@ Public Class Editor_Form
     End Sub
 
     Private Sub TextBox2_TextChanged(sender As Object, e As EventArgs) Handles TextBox2.TextChanged
-        If Not IsNothing(Selected_Slider) Then
+        If Not IsNothing(Selected_Slider) AndAlso Selected_Slider.DescriptionValue <> TextBox2.Text Then
             Selected_Slider.DescriptionValue = TextBox2.Text
+            Iniciado_Edit()
         End If
     End Sub
 
@@ -3477,6 +3547,7 @@ Public Class Editor_Form
     Private Sub CheckBoxGenweight_CheckedChanged(sender As Object, e As EventArgs) Handles CheckBoxGenweight.CheckedChanged
         If Not IsNothing(Selected_Slider) Then
             Selected_Slider.GenWeights = CheckBoxGenweight.Checked
+            Iniciado_Edit()
         End If
     End Sub
 
@@ -3723,20 +3794,19 @@ Public Class Editor_Form
         Using frm As New MergeShapes_Form(Selected_Shape, Selected_Slider)
             If frm.ShowDialog(Me) <> DialogResult.OK Then Exit Sub
             Try
-                MergeShapesHelper.Merge(frm.TargetShape, frm.DonorShapes, Selected_Slider)
+                ' By position, before the merge takes them out of the project: two shapes can have one name.
+                Dim idxDonantes = frm.DonorShapes.Select(Function(d) Selected_Slider.Shapes.IndexOf(d)).OrderByDescending(Function(i) i).ToList()
+                If Not MergeShapesHelper.Merge(frm.TargetShape, frm.DonorShapes, Selected_Slider, Function(s) PuedeRecibirDatos(s)) Then Exit Sub
                 ' Invalidate cached shape-slider lookups (morphs, OSD blocks changed by merge)
                 Selected_Slider.InvalidateShapeDataLookupCache()
                 Selected_Slider.RebuildShapeDataLookupCache()
                 ' Clear stale meshes immediately so the render timer can't draw removed donors (and the next render reloads)
                 EditPreviewControl.WM_RequestReload()
                 ' Remove donor entries from combobox
-                For Each donor In frm.DonorShapes
-                    Dim idx = ComboBoxShapes.Items.IndexOf(donor.Nombre)
-                    If idx >= 0 Then ComboBoxShapes.Items.RemoveAt(idx)
+                For Each idx In idxDonantes
+                    ComboBoxShapes.Items.RemoveAt(idx)
                 Next
-                ' If target changed name (it doesn't, but ensure selection is correct)
-                Dim targetIdx = ComboBoxShapes.Items.IndexOf(frm.TargetShape.Nombre)
-                If targetIdx >= 0 Then ComboBoxShapes.SelectedIndex = targetIdx
+                ComboBoxShapes.SelectedIndex = Selected_Slider.Shapes.IndexOf(frm.TargetShape)
                 ButtonRemoveSHape.Enabled = ComboBoxShapes.Items.Count > 1
                 ButtonRenameShape.Enabled = ComboBoxShapes.Items.Count > 0
                 _LastBonesSignature = ""
@@ -3750,38 +3820,87 @@ Public Class Editor_Form
         End Using
     End Sub
 
+    ''' <summary>La herramienta de capas y oclusion (Layering_Form): trabaja sobre una copia en memoria y al aceptar deja en este proyecto, tambien
+    ''' en memoria, sus sliders, los pesos copiados o la mascara. Se escriben con el Save del editor, y su Cancel los descarta.</summary>
     Private Sub ButtonMaskOccluded_Click(sender As Object, e As EventArgs) Handles ButtonMaskOccluded.Click
-        If IsNothing(Selected_Shape) OrElse IsNothing(EditPreviewControl?.Model) Then Exit Sub
-
-        Dim targetMesh = EditPreviewControl.Model.meshes.FirstOrDefault(Function(m) m.MeshData.Shape Is Selected_Shape)
-        If IsNothing(targetMesh) OrElse IsNothing(targetMesh.MeshData.Meshgeometry.Vertices) Then
-            MsgBox("The selected shape has no rendered geometry. Render the model first.", vbExclamation, "Mask Occluded")
+        If IsNothing(Selected_Slider) Then Exit Sub
+        If Selected_Slider.Shapes.Count < 2 Then
+            MsgBox("The project needs at least two shapes: one to cover the other.", vbInformation, "Layers and Occlusion")
             Exit Sub
         End If
-
-        Dim occluders = EditPreviewControl.Model.meshes.
-            Where(Function(m) m.MeshData.Shape IsNot Selected_Shape AndAlso
-                               HelperShapeGate.IsOccluderCandidate(m.MeshData.Shape) AndAlso
-                               m.MeshData.Meshgeometry.Vertices IsNot Nothing)
-
-        Using frm As New OcclusionMask_Form(targetMesh, occluders)
-            AddHandler frm.ApplyOcclusion, AddressOf ApplyOclusion
-            frm.ShowDialog(Me)
-            RemoveHandler frm.ApplyOcclusion, AddressOf ApplyOclusion
-        End Using
-    End Sub
-    Private Sub ApplyOclusion(frm As OcclusionMask_Form)
-        If frm.ResultVertices IsNot Nothing Then
-            Selected_Shape.MaskedVertices.UnionWith(frm.ResultVertices)
-            Process_render_Changes(False)
+        If ButtonMatSave.Enabled Then
+            MsgBox("Save or cancel the material changes first.", vbInformation, "Layers and Occlusion")
+            Exit Sub
         End If
+        ' The result goes by shape name, to sliders the tool creates.
+        For Each s In Selected_Slider.Shapes.ToList()
+            If Not PuedeRecibirDatos(s, creaSliders:=True) Then Exit Sub
+        Next
+        Using frm As New Layering_Form(Selected_Slider, Selected_Shape?.Target, Selected_Preset, Selected_size, EditPreviewControl.Model.RecalculateNormals)
+            If frm.ShowDialog(Me) = DialogResult.OK Then
+                Dim aplicado = False
+                Dim msn = Selected_Slider.Shapes.Select(Function(s) (Estaba:=_msnAlAbrir.ContainsKey(s), Valor:=_msnAlAbrir.GetValueOrDefault(s))).ToList()
+                Try
+                    frm.AplicarEn(Selected_Slider)
+                    aplicado = True
+                Catch ex As Exception
+                    Logger.LogLazy(Function() "[LAYERING] apply: " & ex.ToString())
+                    Try
+                        If TypeOf ex Is LayeringSession.ProyectoSinRestaurarException Then Throw ex
+                        ' El proyecto volvio a como estaba, con sus formas releidas (otros objetos, en el mismo lugar): se vuelve a tomar la elegida, con su material.
+                        _msnAlAbrir = Selected_Slider.Shapes.Select(Function(s, i) (Forma:=s, Suyo:=msn(i))).Where(Function(x) x.Suyo.Estaba).ToDictionary(Function(x) x.Forma, Function(x) x.Suyo.Valor)
+                        ComboBoxShapes_SelectedIndexChanged(ComboBoxShapes, EventArgs.Empty)
+                        MsgBox("The result could not be applied: " & ex.Message & vbCrLf & "The project is as it was.", vbCritical, "Layers and Occlusion")
+                    Catch otra As Exception
+                        Logger.LogLazy(Function() "[LAYERING] reading the project again: " & otra.ToString())
+                        DescartaYCierra("The result could not be applied: " & ex.Message, "Layers and Occlusion")
+                        Exit Sub
+                    End Try
+                End Try
+                If aplicado Then
+                    Iniciado_Edit()
+                    ' El resultado vale para el preset con que se calculo: si no es el que esta puesto aca, se pone.
+                    If frm.OtroPreset IsNot Nothing AndAlso frm.OtroPreset <> CStr(ComboBoxPresets.SelectedItem) Then
+                        ComboBoxPresets.SeleccionarExactoOPrimero(frm.OtroPreset)
+                    ElseIf frm.OtroPreset IsNot Nothing Then
+                        Actualiza_Preset()
+                    Else
+                        PonEnElPresetDeTrabajo(LayeringSession.Nombres)
+                    End If
+                End If
+            End If
+        End Using
+        _LastBonesSignature = ""
+        _LastSliderLayoutSignature = ""
+        Lee_Zaps()
+        Habilita_Zap_Buttons()
+        Pone_SLiders()
+        Lee_Bones()
+        ' Tambien al cancelar: la otra ventana uso el mismo esqueleto, sin la pose del editor.
+        Process_render_Changes(True)
     End Sub
+
+    ''' <summary>Pone sliders del proyecto en el preset de trabajo con su valor por defecto, sin tocar los demas: Actualiza_Preset lo re-siembra
+    ''' entero y descarta los valores sin guardar.</summary>
+    Private Sub PonEnElPresetDeTrabajo(nombres As IEnumerable(Of String))
+        For Each nombre In nombres
+            Selected_Preset.Sliders.RemoveAll(Function(x) x.Name.Equals(nombre, StringComparison.OrdinalIgnoreCase))
+            Dim slid = Selected_Slider.SliderConNombre(nombre)
+            If slid Is Nothing Then Continue For
+            For Each sz In {WM_Config.SliderSize.Default, WM_Config.SliderSize.Big, WM_Config.SliderSize.Small}
+                Selected_Preset.Sliders.Add(New PresetSlider_Class With {.Name = slid.Nombre, .DisplayName = slid.Nombre,
+                                                                        .Value = slid.Default_Setting(sz), .Category = nif_cat, .Size = sz})
+            Next
+        Next
+    End Sub
+
     Private Sub ButtonConform_Click(sender As Object, e As EventArgs) Handles ButtonConform.Click
         If IsNothing(Selected_Shape) OrElse IsNothing(Selected_Slider) Then Exit Sub
         If Selected_Slider.Shapes.Count < 2 Then
             MsgBox("The project needs at least two shapes to conform (source + target).", vbInformation, "Conform Sliders")
             Exit Sub
         End If
+        If Not PuedeRecibirDatos(Selected_Shape) Then Exit Sub
         Using frm As New Conform_Form(Selected_Slider, Selected_Shape)
             AddHandler frm.Apply_Conformed, AddressOf ApplyConform
             frm.ShowDialog(Me)

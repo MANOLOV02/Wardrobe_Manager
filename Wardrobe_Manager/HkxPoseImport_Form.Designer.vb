@@ -33,6 +33,7 @@ Partial Class HkxPoseImport_Form
         LabelFrameMs = New Label()
         CheckBoxSaveSam = New CheckBox()
         ButtonPlay = New Button()
+        ComboBoxActor = New ComboBox()
         FrameSlider = New TinySliderTextBox()
         LabelFrame = New Label()
         TextBoxPoseName = New TextBox()
@@ -110,6 +111,7 @@ Partial Class HkxPoseImport_Form
         PanelControls.Controls.Add(NumericFrameMs)
         PanelControls.Controls.Add(LabelFrameMs)
         PanelControls.Controls.Add(CheckBoxSaveSam)
+        PanelControls.Controls.Add(ComboBoxActor)
         PanelControls.Controls.Add(ButtonPlay)
         PanelControls.Controls.Add(FrameSlider)
         PanelControls.Controls.Add(LabelFrame)
@@ -166,6 +168,16 @@ Partial Class HkxPoseImport_Form
         ButtonPlay.Text = "Play"
         ToolTip1.SetToolTip(ButtonPlay, "Loop the selected HKX animation in the preview.")
         ButtonPlay.UseVisualStyleBackColor = True
+        ' 
+        ' ComboBoxActor
+        ' 
+        ComboBoxActor.DropDownStyle = ComboBoxStyle.DropDownList
+        ComboBoxActor.Location = New Point(222, 62)
+        ComboBoxActor.Name = "ComboBoxActor"
+        ComboBoxActor.Size = New Size(190, 23)
+        ComboBoxActor.TabIndex = 5
+        ToolTip1.SetToolTip(ComboBoxActor, "This animation moves two actors. Choose which of the two to import.")
+        ComboBoxActor.Visible = False
         ' 
         ' FrameSlider
         ' 
@@ -251,6 +263,7 @@ Partial Class HkxPoseImport_Form
     Friend WithEvents LabelFrame As Label
     Friend WithEvents FrameSlider As FO4_Base_Library.TinySliderTextBox
     Friend WithEvents ButtonPlay As Button
+    Friend WithEvents ComboBoxActor As ComboBox
     Friend WithEvents LabelFrameMs As Label
     Friend WithEvents NumericFrameMs As NumericUpDown
     Friend WithEvents CheckBoxSaveSam As CheckBox

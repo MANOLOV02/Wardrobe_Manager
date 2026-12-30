@@ -63,7 +63,14 @@ Public Class WM_Config
 
     Public Property BSExePath As String = ""
     Public Property OSExePath As String = ""
+    ' The two of each game, the last ones accepted (user, 27-dec-2026); the ones above are the ones in use. "" = none yet.
+    Public Property BSExePath_FO4 As String = ""
+    Public Property BSExePath_SSE As String = ""
+    Public Property OSExePath_FO4 As String = ""
+    Public Property OSExePath_SSE As String = ""
     Public Property Bodytipe As SliderSize = SliderSize.Default
+    ''' <summary>What was chosen the last time in Layers and Occlusion.</summary>
+    Public Property Layering As New LayeringOptions
     Public Property Default_Preset As String = ""
     Public Property Settings_Build As BuildSettings = Default_Build_Settings()
     Public Property Setting_Fix_Uncloned As Boolean = True
@@ -139,18 +146,59 @@ Public Class WM_Config
         End Get
     End Property
 
+    ''' <summary>The paths of one game that the setup window lets the user choose by hand, besides the game's executable.</summary>
+    Public Structure GamePaths
+        Public Property BSExePath As String
+        Public Property OSExePath As String
+        Public Property SkeletonPath As String
+    End Structure
+
+    ''' <summary>The three in use, read together (each owner keeps its own: the skeleton is the shared config's).</summary>
+    Public Shared Function PathsInUse() As GamePaths
+        Return New GamePaths With {.BSExePath = Current.BSExePath, .OSExePath = Current.OSExePath, .SkeletonPath = Config_App.Current.SkeletonPath}
+    End Function
+
+    ''' <summary>The ones remembered for <paramref name="game"/>: "" for one there is none of, or that is not there any more. The skeleton comes as it was
+    ''' saved: whether it is there can depend on files not loaded yet (Config_App.SkeletonState).</summary>
+    Public Shared Function RememberedPaths(game As Config_App.Game_Enum) As GamePaths
+        Dim sse = game = Config_App.Game_Enum.Skyrim
+        Dim bs = If(sse, Current.BSExePath_SSE, Current.BSExePath_FO4), os = If(sse, Current.OSExePath_SSE, Current.OSExePath_FO4)
+        Return New GamePaths With {.BSExePath = If(IsBodySlide(bs), bs, ""), .OSExePath = If(IsOutfitStudio(os), os, ""),
+                                   .SkeletonPath = Config_App.Current.RememberedSkeleton(game)}
+    End Function
+
+    ''' <summary>Remembers the ones of <paramref name="paths"/> that are valid for <paramref name="game"/>; one that is not leaves the remembered one alone.
+    ''' <paramref name="skeletonToo"/>: the skeleton is not known to be missing (Config_App.SkeletonState).</summary>
+    Public Shared Sub RememberPaths(game As Config_App.Game_Enum, paths As GamePaths, skeletonToo As Boolean)
+        Dim sse = game = Config_App.Game_Enum.Skyrim
+        If IsBodySlide(paths.BSExePath) Then If sse Then Current.BSExePath_SSE = paths.BSExePath Else Current.BSExePath_FO4 = paths.BSExePath
+        If IsOutfitStudio(paths.OSExePath) Then If sse Then Current.OSExePath_SSE = paths.OSExePath Else Current.OSExePath_FO4 = paths.OSExePath
+        If skeletonToo Then Config_App.Current.RememberSkeletonOf(game, paths.SkeletonPath)
+    End Sub
+
+    ''' <summary>A wm_config.json from before the keys of each game: the two in use are their game's. In memory, as Config_App.SeedRememberedPaths.</summary>
+    Private Shared Sub SeedRememberedPaths()
+        If Not Config_App.Check_FOFolder() Then Return
+        Dim g = Config_App.GameOfThePathsInUse(), hay = RememberedPaths(g)
+        RememberPaths(g, New GamePaths With {.BSExePath = If(hay.BSExePath = "", Current.BSExePath, ""), .OSExePath = If(hay.OSExePath = "", Current.OSExePath, "")}, False)
+    End Sub
+
     ' ── Validation ──
 
     Public Shared Function Check_BSFolder() As Boolean
-        If Not File.Exists(Current.BSExePath) Then Return False
-        If Not Directory.Exists(Path.Combine(Path.GetDirectoryName(Current.BSExePath), "Slidersets")) Then Return False
-        Return True
+        Return IsBodySlide(Current.BSExePath)
+    End Function
+
+    Private Shared Function IsBodySlide(exe As String) As Boolean
+        Return File.Exists(exe) AndAlso Directory.Exists(Path.Combine(Path.GetDirectoryName(exe), "Slidersets"))
     End Function
 
     Public Shared Function Check_OsFolder() As Boolean
-        If Not File.Exists(Current.OSExePath) Then Return False
-        If Not Directory.Exists(Path.Combine(Path.GetDirectoryName(Current.OSExePath), "Shapedata")) Then Return False
-        Return True
+        Return IsOutfitStudio(Current.OSExePath)
+    End Function
+
+    Private Shared Function IsOutfitStudio(exe As String) As Boolean
+        Return File.Exists(exe) AndAlso Directory.Exists(Path.Combine(Path.GetDirectoryName(exe), "Shapedata"))
     End Function
 
     Private Shared _osSliderMin As Integer? = Nothing
@@ -245,11 +293,15 @@ Public Class WM_Config
             MigrateFromLegacyConfig()
         End If
 
+        ' "null" in the file is not a set of options.
+        Current.Layering = LayeringOptions.Completas(Current.Layering)
+
         ' The file-name list and its parallel clonable-flag list are (de)serialized independently,
         ' so a hand-edited or partially-written config can leave them at different lengths. Every
         ' consumer assumes index-parallel access (BSAFiles(i) ⇄ BSAFiles_Clonables(i)), so restore
         ' that invariant here: pad missing flags with False, drop any extras.
         NormalizeClonableLists()
+        SeedRememberedPaths()
     End Sub
 
     ''' <summary>

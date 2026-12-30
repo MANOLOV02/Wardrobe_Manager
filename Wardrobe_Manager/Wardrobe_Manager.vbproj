@@ -77,6 +77,16 @@
     <Import Include="System.Windows.Forms" />
     <Import Include="FO4_Base_Library" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Tools/WmMismaEscenaGate - -layering: LayeringSession es Friend; el gate lee sus resultados. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>WmMismaEscenaGate</_Parameter1>
+    </AssemblyAttribute>
+    <!-- Tools/LayerCoverageGate: la opacidad y la visibilidad de las capas contra la ley, sobre coberturas armadas a mano. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>LayerCoverageGate</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Update="My Project\Application.Designer.vb">

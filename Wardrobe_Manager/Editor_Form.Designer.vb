@@ -2283,9 +2283,9 @@ Partial Class Editor_Form
         ButtonMaskOccluded.Name = "ButtonMaskOccluded"
         ButtonMaskOccluded.Size = New Size(260, 26)
         ButtonMaskOccluded.TabIndex = 0
-        ButtonMaskOccluded.Text = "Mask Occluded Vertices..."
+        ButtonMaskOccluded.Text = "Layers and Occlusion..."
         ButtonMaskOccluded.TextImageRelation = TextImageRelation.ImageBeforeText
-        ToolTip1.SetToolTip(ButtonMaskOccluded, "Ray-cast occlusion: mask vertices of the selected shape that are hidden by other visible shapes.")
+        ToolTip1.SetToolTip(ButtonMaskOccluded, "Put the garments in order: what pokes through a garment above moves under it, and what nobody can see is removed or marked, on the garments you choose.")
         ButtonMaskOccluded.UseVisualStyleBackColor = True
         ' 
         ' ButtonConform

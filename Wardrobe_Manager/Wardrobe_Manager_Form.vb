@@ -78,11 +78,6 @@ Public Class Wardrobe_Manager_Form
                 Return IO.Path.Combine(WM_Config.BsPath, "PoseData")
             End Get
         End Property
-        Public Shared ReadOnly Property LooksMenuBSSliders As String
-            Get
-                Return IO.Path.Combine(Config_App.Current.FO4EDataPath, "F4SE\Plugins\F4EE\Sliders\CBBE.esp\sliders.json")
-            End Get
-        End Property
         Public Shared ReadOnly Property LooksMenuWMSliders As String
             Get
                 Return IO.Path.Combine(Config_App.Current.FO4EDataPath, "F4SE\Plugins\F4EE\Sliders\FO4WM_Manolo.esp\sliders.json")
@@ -2285,6 +2280,7 @@ Public Class Wardrobe_Manager_Form
         ' mostrando la malla/textura de vanilla donde va la del mod, sin un solo mensaje. No es bloqueo duro
         ' porque WM igual sirve para editar .osp sueltos — pero deja de ser mudo.
         WarnIfNoLoadOrder()
+        WarnOfLoadOrderProblems()
 
         Dim cacheDir = IO.Path.Combine(Application.StartupPath, "Caches")
         IO.Directory.CreateDirectory(cacheDir)
@@ -2339,6 +2335,22 @@ Public Class Wardrobe_Manager_Form
             Config_App.Current.SetActivePluginsTxtOverride(dlg.FileName)
         End Using
         Config_App.SaveConfig()
+    End Sub
+
+    ''' <summary>Once per game and session: what the game does not load of its own load order and why, and what keeps it from loading at all. This app has no
+    ''' window with the plugins, and the archives of a plugin that is not loaded go below every other one's: without this nobody would
+    ''' know. Nothing to say, no message.</summary>
+    Private ReadOnly _loadOrderProblemsShown As New HashSet(Of Config_App.Game_Enum)
+
+    Private Sub WarnOfLoadOrderProblems()
+        If _loadOrderProblemsShown.Contains(Config_App.Current.Game) Then Return
+        Dim notes = PluginManager.ResolveLoadOrder()?.ProblemNotes()
+        If notes Is Nothing OrElse notes.Count = 0 Then Return
+        _loadOrderProblemsShown.Add(Config_App.Current.Game)
+        Const Mostradas As Integer = 20
+        MessageBox.Show(String.Join(vbCrLf, notes.Take(Mostradas)) & If(notes.Count > Mostradas, vbCrLf & $"... and {notes.Count - Mostradas} more.", "") &
+                        vbCrLf & vbCrLf & "Wardrobe Manager goes on with the rest of the load order.",
+                        "Load order", MessageBoxButtons.OK, MessageBoxIcon.Warning)
     End Sub
 
     Private Sub RadioButton1_CheckedChanged(sender As Object, e As EventArgs) Handles RadioButton1.CheckedChanged
@@ -3248,6 +3260,15 @@ Public Class Wardrobe_Manager_Form
     ''' <c>Config_Form</c> se refresca la caja y se invalida la instancia.</para></summary>
     Friend Shared Function ElegirEsqueletoConPicker(owner As IWin32Window) As String
         Dim dict_used As FilesDictionary_class.DictionaryFilePickerConfig = FilesDictionary_class.ALLMeshesDictionary_Filter
+        ' The settings window can have the other game chosen while the files are still the ones of the game loaded before: the tree would offer
+        ' that game's skeletons with a path of the new one.
+        If FilesDictionary_class.FO4Path <> "" AndAlso Not FilesDictionary_class.IsMountedData(Directorios.Fallout4data) Then
+            MessageBox.Show(owner,
+                            "The files of the game you just chose are not loaded yet, so its skeletons cannot be listed." & vbCrLf & vbCrLf &
+                            "Close this window to load them, then pick the skeleton. Until then the game's default skeleton is used.",
+                            "Pick the skeleton", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return ""
+        End If
         ' ⛔ LA MISMA GUARDA QUE `PickerDeAssets`, y por el mismo motivo: el diccionario se llena en una
         ' tarea de fondo, así que un botón apretado temprano abría un árbol VACÍO sin decir por qué.
         ' Acá el `GetFilteredKeys` iba pelado — y desde este delta entran los DOS formularios de WM por

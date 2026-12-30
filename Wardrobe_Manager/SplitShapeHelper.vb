@@ -198,15 +198,12 @@ Public Class SplitShapeHelper
                 If splitNifRaw IsNot Nothing Then sliderSet.NIFContent.RemapSkinPartitionTriangles(splitNifRaw, splitRemap)
                 sliderSet.NIFContent.UpdateSkinPartitions(origNif)
                 If splitNifRaw IsNot Nothing Then sliderSet.NIFContent.UpdateSkinPartitions(splitNifRaw)
-
-                ' 9. Material propio (NO alias).
-                ShapeDuplicacionNucleo.RegistrarMaterial(sliderSet, origNif.Name.String, splitName)
             End Sub)
 
-        ' 10. Nodo <Shape> y Shape_class: nucleo compartido con Clone.
+        ' 9. Nodo <Shape> y Shape_class: nucleo compartido con Clone.
         ShapeDuplicacionNucleo.AgregarShapeAlProyecto(shape, sliderSet, splitName, heredarDataFolder:=True)
 
-        ' 11. OSD: los bloques externos son de solo lectura; todo remapeo va a copias locales. La mitad ORIGINAL se
+        ' 10. OSD: los bloques externos son de solo lectura; todo remapeo va a copias locales. La mitad ORIGINAL se
         ' reescribe con su remapeo (exclusivo de Split); la nueva recibe el suyo por el nucleo compartido.
         For Each m In morphs
             For d = 0 To m.Datos.Count - 1
@@ -221,7 +218,7 @@ Public Class SplitShapeHelper
             ShapeDuplicacionNucleo.EscribirMorphsDelNuevo(sliderSet, m.Slider, splitName, m.Nuevos)
         Next
 
-        ' 12. Clear mask on original and rebuild caches.
+        ' 11. Clear mask on original and rebuild caches.
         shape.MaskedVertices.Clear()
         sliderSet.InvalidateAllLookupCaches()
         Return clonado.Ajenos

@@ -180,29 +180,14 @@ Public Class Create_from_Nif_Form
     ''' that slider set after its NIF is read and before the view's first render.</summary>
     Private Sub Read_selected(key As String, Optional antesDeDibujar As Action(Of SliderSet_Class) = Nothing, Optional bytes As Byte() = Nothing)
         Dim fil As String = key
-        ' TRI lookup: first try the exact .nif → .tri replacement (cubre NIFs sin sufijo,
-        ' y casos FO4 donde body_0.nif puede tener body_0.tri propio).  Si no existe y el
-        ' NIF termina en _0.nif / _1.nif, fallback a la convención Outfit Studio: un solo
-        ' body.tri compartido entre ambos tamaños.
-        Dim tri = fil.Replace(".nif", ".tri", StringComparison.OrdinalIgnoreCase)
-        If Not FilesDictionary_class.Dictionary.ContainsKey(tri) Then
-            Dim stripped As String = Nothing
-            If fil.EndsWith("_0.nif", StringComparison.OrdinalIgnoreCase) Then
-                stripped = String.Concat(fil.AsSpan(0, fil.Length - "_0.nif".Length), ".tri")
-            ElseIf fil.EndsWith("_1.nif", StringComparison.OrdinalIgnoreCase) Then
-                stripped = String.Concat(fil.AsSpan(0, fil.Length - "_1.nif".Length), ".tri")
-            End If
-            If stripped IsNot Nothing AndAlso FilesDictionary_class.Dictionary.ContainsKey(stripped) Then
-                tri = stripped
-            End If
-        End If
         ' Ola 7g (p7e-11): hasta leer este NIF, "Create" no tiene veredicto: apagado (lo decide el final de este metodo).
         DictionaryPicker_Control1.HostAllowsOk = False
         selected_slider.ParentOSP.xml.DocumentElement.InnerText = ""
         selected_slider = New SliderSet_Class(selected_slider.ParentOSP) With {
             .BypassDiskShapeDataLoad = True
         }
-        CheckBox1.Enabled = FilesDictionary_class.Dictionary.ContainsKey(tri)
+        CheckBox1.Enabled = False          ' until the NIF is read: it says where its .tri is
+        lblTriDeclarado.Visible = False
 
         ' Check for skeleton.nif in the same directory
         Dim dirPath = IO.Path.GetDirectoryName(fil)
@@ -213,20 +198,18 @@ Public Class Create_from_Nif_Form
         Try
             Dim TriFileParese As FO4_Base_Library.TriFile = Nothing
 
-            Dim value As FilesDictionary_class.File_Location = Nothing
-
-            If FilesDictionary_class.Dictionary.TryGetValue(tri, value) AndAlso CheckBox1.Checked = True Then
-                Try
-                    TriFileParese = FO4_Base_Library.TriFileParser.ParseTriFromBytes(value.GetBytes)
-                Catch ex As Exception
-
-                End Try
-
-            End If
-
             Dim filLoc As FilesDictionary_class.File_Location = Nothing
             If bytes Is Nothing AndAlso Not FilesDictionary_class.Dictionary.TryGetValue(fil, filLoc) Then Return
             selected_slider.NIFContent.Load_Manolo(If(bytes, filLoc.GetBytes))
+            Dim tri = TriDelNif(fil, selected_slider.NIFContent)
+            CheckBox1.Enabled = tri.Hay
+            If CheckBox1.Checked Then TriFileParese = tri.Leer()
+            If tri.Falta IsNot Nothing Then
+                lblTriDeclarado.Text = "Named .tri not usable: " & tri.Falta
+                ToolTip1.SetToolTip(lblTriDeclarado, $"This NIF names its morphs file ({BodyTriLaw.Nombre}: {tri.Falta}) and that file is not in the game's data, or is not a BodySlide .tri: no sliders are imported.")
+                lblTriDeclarado.Visible = True
+            End If
+            Dim repetidas = ShapeRenameHelper.NombrarAlCrear(selected_slider, If(TriFileParese?.ShapeMorphs.Keys, Enumerable.Empty(Of String)()))
 
             Dim OptResult As NifFileOptimizeResult = Nothing
             Dim ver = selected_slider.NIFContent.Header.Version
@@ -284,7 +267,19 @@ Public Class Create_from_Nif_Form
             If Not IsNothing(TriFileParese) Then
                 Try
                     For Each shapeMorph In TriFileParese.ShapeMorphs
+                        ' A name the NIF repeated: Fallout 4 gives the morph to the first shape of that name (f4ee, BodyMorphInterface.cpp:1372), which kept
+                        ' it, so there the entry is read as any other. Skyrim gives it to every one (skee64, BodyMorphInterface.cpp:613-617) and drops it
+                        ' whole on those whose vertices it does not fit in (m_maxIndex, :364/:405/:447).
+                        Dim candidatas As List(Of (Nombre As String, Vertices As Integer)) = Nothing
+                        Dim renombradas As List(Of String) = Nothing
+                        If Config_App.Current.Game = Config_App.Game_Enum.Skyrim AndAlso repetidas.TryGetValue(shapeMorph.Key, renombradas) Then
+                            candidatas = selected_slider.NIFContent.NifShapes.
+                                Where(Function(s) renombradas.Contains(s.Name.String)).
+                                Select(Function(s) (s.Name.String, ShapeGeometryFactory.[For](s, selected_slider.NIFContent).VertexCount)).ToList()
+                        End If
                         For Each morp In shapeMorph.Value
+                            Dim destinos = candidatas?.Where(Function(c) morp.MaxVertexIndex < c.Vertices).ToList()
+                            If destinos IsNot Nothing AndAlso destinos.Count = 0 Then Continue For   ' it moves nothing in the game
                             Dim esUv As Boolean = (morp.MorphType = FO4_Base_Library.TriMorphType.UV)
                             Dim existente = selected_slider.SliderConNombre(morp.Name)
                             If existente Is Nothing Then
@@ -306,6 +301,13 @@ Public Class Create_from_Nif_Form
                                 Continue For
                             End If
                             Dim slider = selected_slider.SliderConNombre(morp.Name)
+                            If destinos IsNot Nothing Then
+                                For Each destino In destinos
+                                    ShapeDuplicacionNucleo.EscribirMorphsDelNuevo(selected_slider, slider, destino.Nombre,
+                                        morp.Offsets.Select(Function(dif) New OSD_DataDiff_Class With {.Index = dif.Key, .X = dif.Value.X, .Y = dif.Value.Y, .Z = dif.Value.Z}).ToList())
+                                Next
+                                Continue For
+                            End If
                             Dim dat As Slider_Data_class
                             Dim datnombre = shapeMorph.Key.Replace(":", "_") + slider.Nombre
                             If Not slider.Datas.Any(Function(pf) pf.Nombre.Equals(datnombre, StringComparison.OrdinalIgnoreCase)) Then
@@ -365,6 +367,40 @@ Public Class Create_from_Nif_Form
         EditPreviewControl.Update_Render(selected_slider, True, Nothing, Nothing, WM_Config.SliderSize.Default)
     End Sub
 
+    ''' <summary>The .tri the sliders of a new project come from: the one the NIF declares (<see cref="BodyTriLaw"/>), read fresh; only a NIF that declares none takes
+    ''' the one beside it, by BodySlide's own naming - the NIF's name, or without the _0 / _1 of the two weights, which share one. <paramref name="Falta"/>: the
+    ''' declared one that is not there (or is no BodySlide .tri), which no other replaces.</summary>
+    Private Shared Function TriDelNif(clave As String, nif As Nifcontent_Class_Manolo) As (Hay As Boolean, Leer As Func(Of FO4_Base_Library.TriFile), Falta As String)
+        Dim leido As FO4_Base_Library.TriFile = Nothing
+        Dim declarado = BodyTriLaw.De(nif, Config_App.Current.Game = Config_App.Game_Enum.Skyrim,
+                                      Function(ruta)
+                                          leido = LeerTri(FO4UnifiedMaterial_Class.CorrectMeshPath(ruta))
+                                          Return leido IsNot Nothing
+                                      End Function)
+#If DEBUG Then
+        ' WmMismaEscenaGate --mode repeated-names [tri real] directed mutant: the .tri by its name alone (before 27-dec-2026)
+        If WM_RenderExtensions.GateMutantOn("cfn-bodytri-ignored") Then declarado = Nothing
+#End If
+        If declarado.Carga Then Return (True, Function() leido, Nothing)
+        If declarado.Ruta IsNot Nothing Then Return (False, Function() Nothing, declarado.Ruta)
+        Dim sinExtension = clave.Substring(0, clave.Length - IO.Path.GetExtension(clave).Length), alLado = sinExtension & ".tri"
+        If Not FilesDictionary_class.Dictionary.ContainsKey(alLado) AndAlso
+           (sinExtension.EndsWith("_0", StringComparison.Ordinal) OrElse sinExtension.EndsWith("_1", StringComparison.Ordinal)) Then alLado = String.Concat(sinExtension.AsSpan(0, sinExtension.Length - 2), ".tri")
+        Return (FilesDictionary_class.Dictionary.ContainsKey(alLado), Function() LeerTri(alLado), Nothing)
+    End Function
+
+    ''' <summary>The BodySlide .tri of a key of the game's data; Nothing when it is not there or is not one.</summary>
+    Private Shared Function LeerTri(clave As String) As FO4_Base_Library.TriFile
+        Dim donde As FilesDictionary_class.File_Location = Nothing
+        If Not FilesDictionary_class.Dictionary.TryGetValue(clave, donde) Then Return Nothing
+        Try
+            Return FO4_Base_Library.TriFileParser.ParseTriFromBytes(donde.GetBytes)
+        Catch ex As Exception
+            Logger.LogLazy(Function() $"[TRI] '{clave}': {ex.GetType().Name}: {ex.Message}")
+            Return Nothing
+        End Try
+    End Function
+
 #If DEBUG Then
     ''' <summary>DEBUG ONLY (WmMismaEscenaGate --mode open-files): the NIF file <paramref name="ruta"/> (outside the indexed Data: an export's output) read as the
     ''' picker's selection reads a NIF, its bytes in place of the dictionary's.</summary>
@@ -399,6 +435,7 @@ Public Class Create_from_Nif_Form
         Else
             EditPreviewControl.WM_RequestReload()
             CheckBox1.Enabled = False
+            lblTriDeclarado.Visible = False
         End If
     End Sub
 

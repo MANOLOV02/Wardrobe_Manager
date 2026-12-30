@@ -99,7 +99,7 @@ Public Class ConformHelper
 
     ' ─── Closest-point on triangle (Ericson §5.1.5) ──────────────────────────
 
-    Private Shared Function ClosestPointOnTriangle(p As Vector3, a As Vector3, b As Vector3, c As Vector3,
+    Friend Shared Function ClosestPointOnTriangle(p As Vector3, a As Vector3, b As Vector3, c As Vector3,
                                                     ByRef b0 As Single, ByRef b1 As Single, ByRef b2 As Single) As Vector3
         Dim ab = b - a : Dim ac = c - a : Dim ap = p - a
         Dim d1 = Vector3.Dot(ab, ap) : Dim d2 = Vector3.Dot(ac, ap)
@@ -132,33 +132,6 @@ Public Class ConformHelper
         Dim bv = vb * denom : Dim bw = vc * denom
         b0 = 1 - bv - bw : b1 = bv : b2 = bw : Return a + ab * bv + ac * bw
     End Function
-
-    Private Shared Sub ClosestOnBvh(node As BvhNode, triArr As TriData(), query As Vector3,
-                                     ByRef bestSq As Single, ByRef bestTri As Integer,
-                                     ByRef bestB0 As Single, ByRef bestB1 As Single, ByRef bestB2 As Single)
-        If node.Bounds.MinSqDist(query) >= bestSq Then Return
-        If node.IsLeaf Then
-            For Each ti In node.LeafIndices
-                Dim lb0, lb1, lb2 As Single
-                Dim cp = ClosestPointOnTriangle(query, triArr(ti).V0, triArr(ti).V1, triArr(ti).V2, lb0, lb1, lb2)
-                Dim sq = (cp - query).LengthSquared
-                If sq < bestSq Then
-                    bestSq = sq : bestTri = ti
-                    bestB0 = lb0 : bestB1 = lb1 : bestB2 = lb2
-                End If
-            Next
-        Else
-            Dim dL = If(node.Left IsNot Nothing, node.Left.Bounds.MinSqDist(query), Single.MaxValue)
-            Dim dR = If(node.Right IsNot Nothing, node.Right.Bounds.MinSqDist(query), Single.MaxValue)
-            If dL <= dR Then
-                If node.Left IsNot Nothing Then ClosestOnBvh(node.Left, triArr, query, bestSq, bestTri, bestB0, bestB1, bestB2)
-                If node.Right IsNot Nothing Then ClosestOnBvh(node.Right, triArr, query, bestSq, bestTri, bestB0, bestB1, bestB2)
-            Else
-                If node.Right IsNot Nothing Then ClosestOnBvh(node.Right, triArr, query, bestSq, bestTri, bestB0, bestB1, bestB2)
-                If node.Left IsNot Nothing Then ClosestOnBvh(node.Left, triArr, query, bestSq, bestTri, bestB0, bestB1, bestB2)
-            End If
-        End If
-    End Sub
 
     ' ─── Public API ───────────────────────────────────────────────────────────
 
@@ -218,9 +191,10 @@ Public Class ConformHelper
                     Dim bestSq As Single = maxSq
                     Dim bestTri As Integer = -1
                     Dim b0, b1, b2 As Single
-                    ClosestOnBvh(root, triArr, q, bestSq, bestTri, b0, b1, b2)
+                    BvhHelper.Nearest(root, q, Function(ti) (ClosestPointOnTriangle(q, triArr(ti).V0, triArr(ti).V1, triArr(ti).V2, b0, b1, b2) - q).LengthSquared, bestSq, bestTri)
 
                     If bestTri >= 0 Then
+                        ClosestPointOnTriangle(q, triArr(bestTri).V0, triArr(bestTri).V1, triArr(bestTri).V2, b0, b1, b2)
                         Dim d0 = Vector3.Zero, d1v = Vector3.Zero, d2v = Vector3.Zero
                         srcDeltas.TryGetValue(triArr(bestTri).I0, d0)
                         srcDeltas.TryGetValue(triArr(bestTri).I1, d1v)

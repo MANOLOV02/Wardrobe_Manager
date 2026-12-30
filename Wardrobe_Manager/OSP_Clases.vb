@@ -2571,6 +2571,8 @@ Public Class OSP_Project_Class
             End If
             If externalOsdPaths.Length <> 0 Then Sliderset_Target.OSDContent_External.Load(externalOsdPaths)
 
+            ' A save leaves the project loaded no more but with its blocks (Save_Shapedatas): they are the NIF's before this load.
+            Sliderset_Target.SoltarBloques()
             Sliderset_Target.NIFContent.Load_Manolo(Sliderset_Target.SourceFileFullPath)
 
             ' SSE: detección de física HDT-SMP. Fuente AUTORITATIVA = el NiStringExtraData in-NIF (su
@@ -2852,13 +2854,7 @@ Public Class OSP_Project_Class
         ' Ola 7g tester (WmMismaEscenaGate --ola7g, case 14): the madre side only (the target's other shapes and its NIF left out).
         If WM_RenderExtensions.GateMutantOn("g7-merge-no-target-side") Then choca = Function(n As String) Not madre.ShapeNameFree(n)
 #End If
-        Dim nuevo = base
-        Dim indice = 0
-        While choca(nuevo)
-            nuevo = base & "_" & indice.ToString(CultureInfo.InvariantCulture)
-            indice += 1
-        End While
-        Return nuevo
+        Return If(choca(base), SliderSet_Class.PrimerNombreLibre(base, 0, Function(n) Not choca(n)), base)
     End Function
 
     Public Shared Function Merge_Proyecto(Sliderset_Madre As SliderSet_Class, Sliderset_Source As SliderSet_Class, ExcludeReference As Boolean, Keep_Physics As Boolean, Optional context As ProjectLoadContext = Nothing) As SliderSet_Class
@@ -3243,8 +3239,7 @@ Public Class SliderSet_Class
         Return ProjectShapes().OrderBy(Function(s) nodos.IndexOf(s.Nodo)).ToList()
     End Function
 
-    ''' <summary>Ola 7g (r19k-04): the NIF blocks of a project shape - a taken shape's block (Shape_class.RelatedNifShape: its
-    ''' name's first taken block), or every block of a set-aside shape's name (no taken block has it: NifShapesByLoaderLaw
+    ''' <summary>Ola 7g (r19k-04): the NIF blocks of a project shape - a taken shape's block (Shape_class.RelatedNifShape), or every block of a set-aside shape's name (no taken block has it: NifShapesByLoaderLaw
     ''' .UntakenOnly). Empty for a shape the NIF does not have. ShapeRenameHelper.RenombrarIdentidad renames what this gives.</summary>
     Public Function NifBlocksOf(shape As Shape_class) As List(Of INiShape)
         Dim taken = shape.RelatedNifShape
@@ -3263,59 +3258,106 @@ Public Class SliderSet_Class
     ' its .osp node and its NIF block stay, so its name is in use. Outfit Studio checks a new name against the NIF's shape names
     ' (workNif.GetShapeNames, OutfitProject.cpp:2477-2483, cited at MotivoNombreInvalido).
 
-    ''' <summary>A shape of the project, taken or set aside, other than <paramref name="excepto"/>, has <paramref name="nombre"/>
-    ''' as its name or its target (OrdinalIgnoreCase: how the app's caches resolve a shape).</summary>
-    Public Function ShapeNameInProject(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
+    ''' <summary>The names and targets of the project's shapes, taken or set aside, other than <paramref name="excepto"/>.</summary>
+    Private Function NamesInProject(excepto As Shape_class) As IEnumerable(Of String)
+        Dim suyas As IEnumerable(Of Shape_class) = ProjectShapes()
 #If DEBUG Then
         ' Ola 7g tester (WmMismaEscenaGate --ola7g, case 12): the set-aside shapes left out (Shapes only, as before the 7g).
-        If WM_RenderExtensions.GateMutantOn("g7-project-no-untaken") Then
-            Return Shapes.Any(Function(x) x IsNot excepto AndAlso
-                (x.Nombre.Equals(nombre, StringComparison.OrdinalIgnoreCase) OrElse x.Target.Equals(nombre, StringComparison.OrdinalIgnoreCase)))
-        End If
+        If WM_RenderExtensions.GateMutantOn("g7-project-no-untaken") Then suyas = Shapes
 #End If
-        Return ProjectShapes().Any(Function(x) x IsNot excepto AndAlso
-            (x.Nombre.Equals(nombre, StringComparison.OrdinalIgnoreCase) OrElse x.Target.Equals(nombre, StringComparison.OrdinalIgnoreCase)))
+        Return suyas.Where(Function(x) x IsNot excepto).SelectMany(Function(x) {x.Nombre, x.Target})
     End Function
 
-    ''' <summary>A shape block of the NIF - also one its .osp does not list - is named <paramref name="nombre"/>
-    ''' (OrdinalIgnoreCase). <paramref name="excepto"/>'s own name is free for it: the blocks of that name are its own (a set-aside
-    ''' shape's are every block of its name, NifBlocksOf; a name a taken and an untaken block share is the taken shape's,
+    ''' <summary>The names of the NIF's shape blocks - also one its .osp does not list. <paramref name="excepto"/>'s own name is free for it: the blocks of that
+    ''' name are its own (a set-aside shape's are every block of its name, NifBlocksOf; a name a taken and an untaken block share is the taken shape's,
     ''' NifShapesByLoaderLaw), so a rename that only changes case is valid.</summary>
-    Public Function ShapeNameInNif(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
-        If NIFContent Is Nothing Then Return False
+    Private Function NamesInNif(excepto As Shape_class) As IEnumerable(Of String)
+        If NIFContent Is Nothing Then Return Enumerable.Empty(Of String)()
+        Dim bloques = NIFContent.NifShapes.Where(Function(b) b?.Name?.String IsNot Nothing)
 #If DEBUG Then
         ' Ola 7g tester (WmMismaEscenaGate --ola7g, cases 13 and 15): HEAD's rule (MotivoNombreInvalido's nifPropia) - only the
         ' shape's own TAKEN block is free for it; a block of its name that it does not resolve to (the untaken twin) counts.
         If WM_RenderExtensions.GateMutantOn("g7-nif-identity-only") Then
             Dim propio = excepto?.RelatedNifShape
-            Return NIFContent.NifShapes.Any(Function(b) b IsNot Nothing AndAlso b IsNot propio AndAlso String.Equals(b.Name?.String, nombre, StringComparison.OrdinalIgnoreCase))
+            Return bloques.Where(Function(b) b IsNot propio).Select(Function(b) b.Name.String)
         End If
 #End If
-        If excepto IsNot Nothing AndAlso String.Equals(nombre, excepto.Nombre, StringComparison.OrdinalIgnoreCase) Then Return False
-        Return NIFContent.NifShapes.Any(Function(b) b IsNot Nothing AndAlso String.Equals(b.Name?.String, nombre, StringComparison.OrdinalIgnoreCase))
+        Return bloques.Select(Function(b) b.Name.String).Where(Function(n) excepto Is Nothing OrElse Not String.Equals(n, excepto.Nombre, StringComparison.OrdinalIgnoreCase))
     End Function
 
-    ''' <summary>No shape of the project and no shape block of the NIF has <paramref name="nombre"/> (but
-    ''' <paramref name="excepto"/>, see ShapeNameInProject / ShapeNameInNif).</summary>
+    ''' <summary>THE NAMES IN USE: every name a shape cannot take, but <paramref name="excepto"/>'s own. To look up one, <see cref="ShapeNameFree"/>; to look up
+    ''' many, a set of them (ShapeRenameHelper.NombresEnUso). Compared OrdinalIgnoreCase: how the app's caches resolve a shape.</summary>
+    Public Function ShapeNamesInUse(Optional excepto As Shape_class = Nothing) As IEnumerable(Of String)
+        Return NamesInProject(excepto).Concat(NamesInNif(excepto))
+    End Function
+
+    ''' <summary>A shape of the project other than <paramref name="excepto"/> has <paramref name="nombre"/> as its name or its target.</summary>
+    Public Function ShapeNameInProject(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
+        Return NamesInProject(excepto).Contains(nombre, StringComparer.OrdinalIgnoreCase)
+    End Function
+
+    ''' <summary>A shape block of the NIF, not <paramref name="excepto"/>'s own, is named <paramref name="nombre"/>.</summary>
+    Public Function ShapeNameInNif(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
+        Return NamesInNif(excepto).Contains(nombre, StringComparer.OrdinalIgnoreCase)
+    End Function
+
+    ''' <summary>No shape of the project and no shape block of the NIF has <paramref name="nombre"/>, but <paramref name="excepto"/>.</summary>
     Public Function ShapeNameFree(nombre As String, Optional excepto As Shape_class = Nothing) As Boolean
-        Return Not ShapeNameInProject(nombre, excepto) AndAlso Not ShapeNameInNif(nombre, excepto)
+        Return Not ShapeNamesInUse(excepto).Contains(nombre, StringComparer.OrdinalIgnoreCase)
     End Function
 
     ''' <summary>Ola 7e round 5 (r19k-03): ONE walk of the NIF's shape blocks by the loader's law (Nifcontent_Class_Manolo.TakesShape),
-    ''' for its two readers: Taken - each name's first taken block (the name index behind RelatedNifShape) - and UntakenOnly - the
-    ''' names no taken block has (SetAsideUntakenShapes). A name a taken block and an untaken one share is taken, so the set-aside is
-    ''' exactly the index's complement.</summary>
-    Private Function NifShapesByLoaderLaw() As (Taken As Dictionary(Of String, INiShape), UntakenOnly As HashSet(Of String))
-        Dim taken As New Dictionary(Of String, INiShape)(StringComparer.OrdinalIgnoreCase)
+    ''' for its two readers: Taken - each name's taken blocks, in block order (AsignarBloques: the block of each project shape) - and
+    ''' UntakenOnly - the names no taken block has (SetAsideUntakenShapes). A name a taken block and an untaken one share is taken, so the
+    ''' set-aside is exactly the index's complement.</summary>
+    Private Function NifShapesByLoaderLaw() As (Taken As Dictionary(Of String, List(Of INiShape)), UntakenOnly As HashSet(Of String))
+        Dim taken As New Dictionary(Of String, List(Of INiShape))(StringComparer.OrdinalIgnoreCase)
         Dim untaken As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         If NIFContent IsNot Nothing Then
             For Each b In NIFContent.NifShapes
                 If b Is Nothing OrElse b.Name Is Nothing OrElse String.IsNullOrWhiteSpace(b.Name.String) Then Continue For
-                If NIFContent.TakesShape(b) Then taken.TryAdd(b.Name.String, b) Else untaken.Add(b.Name.String)
+                If Not NIFContent.TakesShape(b) Then untaken.Add(b.Name.String) : Continue For
+                Dim suyos As List(Of INiShape) = Nothing
+                If Not taken.TryGetValue(b.Name.String, suyos) Then suyos = New List(Of INiShape) : taken.Add(b.Name.String, suyos)
+                suyos.Add(b)
             Next
         End If
         untaken.ExceptWith(taken.Keys)
         Return (taken, untaken)
+    End Function
+
+    ''' <summary>The NIF block of each project shape (Shape_class.BloqueDelNif), of the loaded NIF. A name the .osp gives once is its first taken
+    ''' block. A name it gives more than once - Create from NIF wrote one &lt;Shape&gt; for each block, in block order - is the first with the first
+    ''' block, the second with the second, and so on. A shape keeps the block it has while that block is in the NIF with the shape's name: when a
+    ''' block leaves before its shape (MergeShapesHelper.Merge), the others do not move. A shape without a block of its own left takes the first.</summary>
+    Private Sub AsignarBloques()
+        Dim tomados = NifShapesByLoaderLaw().Taken
+        For Each grupo In ProjectShapes().GroupBy(Function(s) s.Nombre, StringComparer.OrdinalIgnoreCase)
+            Dim bloques As List(Of INiShape) = Nothing
+            If Not tomados.TryGetValue(grupo.Key, bloques) Then
+                For Each s In grupo : s.BloqueDelNif = Nothing : Next
+                Continue For
+            End If
+            Dim libres = bloques.ToList()
+            Dim sinBloque As New List(Of Shape_class)
+            For Each s In grupo
+                If s.BloqueDelNif Is Nothing OrElse Not libres.Remove(s.BloqueDelNif) Then sinBloque.Add(s)
+            Next
+            For i = 0 To sinBloque.Count - 1
+                sinBloque(i).BloqueDelNif = If(i < libres.Count, libres(i), bloques(0))
+            Next
+        Next
+    End Sub
+
+    ''' <summary>The NIF is another one (a load, a restore, an unload): no shape keeps a block of the one before.</summary>
+    Friend Sub SoltarBloques()
+        For Each s In ProjectShapes() : s.BloqueDelNif = Nothing : Next
+        InvalidateShapeDataLookupCache()
+    End Sub
+
+    ''' <summary><paramref name="shape"/> is the first project shape of its name: the one the physics XML and the ReferenceInfo, which name a shape, name.</summary>
+    Friend Function EsLaPrimeraDeSuNombre(shape As Shape_class) As Boolean
+        Return ProjectShapes().First(Function(s) s Is shape OrElse s.Nombre.Equals(shape.Nombre, StringComparison.OrdinalIgnoreCase)) Is shape
     End Function
 
     ''' <summary>Ola 7e round 4 (r19k-01b): splits the project's shapes by the loaded NIF - a shape whose name no block the loader takes
@@ -3361,6 +3403,13 @@ Public Class SliderSet_Class
     ''' valor" se codificaban igual (sidecar ausente) y la autodetección resucitaba el 0.</summary>
     Public Property HighHeelAuthored As Boolean = False
     Public Property ShapeDataLoaded As Boolean = False
+
+    ''' <summary>LayeringSession: los pesos de hueso que tenia cada forma (por target) antes de que la herramienta de capas le copiara los de la
+    ''' prenda de encima. En memoria: volver a correrla parte de estos; al recargar el proyecto se pierden y los guardados son los originales.</summary>
+    Friend ReadOnly Property LayeringPesosOriginales As New Dictionary(Of String, LayeringSession.PesosCopiados)(StringComparer.OrdinalIgnoreCase)
+    ''' <summary>LayeringSession: el orden y el papel que el usuario le dio a cada forma (por target) la ultima vez, para volver a abrir la ventana igual. En memoria:
+    ''' dura lo que el proyecto abierto en el editor.</summary>
+    Friend Property LayeringPapeles As New Dictionary(Of String, LayeringSession.Papel)(StringComparer.OrdinalIgnoreCase)
     Public Property LastShapeDataSignature As String = ""
     Public Property LastShapeDataAccessUtc As Date = Date.MinValue
     Public Property LastProjectFileSignature As String = ""
@@ -3385,11 +3434,6 @@ Public Class SliderSet_Class
     Private _ShapeHasLocalCache As New Dictionary(Of String, Boolean)(StringComparer.OrdinalIgnoreCase)
     Private _ShapeHasExternalCache As New Dictionary(Of String, Boolean)(StringComparer.OrdinalIgnoreCase)
 
-    ' Polymorphic cache: any shape that ShapeGeometryFactory.IsSupported accepts (BSTriShape
-    ' family + NiTriShape family) lives here.  Callers that need BSTriShape-specific fields
-    ' (Editor_Form weight viz, MergeShapesHelper packed VertexData concat) must TryCast at
-    ' the access site and gracefully degrade for non-BS shapes.
-    Private _NifShapeByNameCache As New Dictionary(Of String, INiShape)(StringComparer.OrdinalIgnoreCase)
     Private _LocalOsdBlocksByNameCache As New Dictionary(Of String, List(Of OSD_Block_Class))(StringComparer.OrdinalIgnoreCase)
     Private _ExternalOsdBlocksByNameCache As New Dictionary(Of String, List(Of OSD_Block_Class))(StringComparer.OrdinalIgnoreCase)
     Public Property BypassDiskShapeDataLoad As Boolean = False
@@ -3406,13 +3450,13 @@ Public Class SliderSet_Class
         For Each shp In Shapes
             shp.MorphDiffs = Nothing
         Next
-        ' CRITICAL: Vaciar los dicts cacheados. Si no, las referencias a BSTriShape y
-        ' OSD_Block_Class del NIF/OSD viejos mantienen VIVO el vertex data y los morph
-        ' blocks despues de que UnloadShapeData haya reemplazado NIFContent/OSDContent.
+        ' CRITICAL: Vaciar los dicts cacheados. Si no, las referencias a los
+        ' OSD_Block_Class del OSD viejo mantienen VIVOS los morph
+        ' blocks despues de que UnloadShapeData haya reemplazado OSDContent (los bloques
+        ' del NIF los suelta SoltarBloques).
         ' Sin este clear, en un bulk deep load que toca cada sliderset una sola vez,
         ' los viejos nunca se rebuildeaban y todo se acumulaba en el heap -> ~15MB/slider
         ' de leak acumulado hasta tirar la RAM.
-        _NifShapeByNameCache.Clear()
         _LocalOsdBlocksByNameCache.Clear()
         _ExternalOsdBlocksByNameCache.Clear()
     End Sub
@@ -3473,7 +3517,6 @@ Public Class SliderSet_Class
     End Sub
 
     Private Sub EnsureShapeDataLookupCacheCore()
-        _NifShapeByNameCache = New Dictionary(Of String, INiShape)(StringComparer.OrdinalIgnoreCase)
         _LocalOsdBlocksByNameCache = New Dictionary(Of String, List(Of OSD_Block_Class))(StringComparer.OrdinalIgnoreCase)
         _ExternalOsdBlocksByNameCache = New Dictionary(Of String, List(Of OSD_Block_Class))(StringComparer.OrdinalIgnoreCase)
 
@@ -3483,9 +3526,7 @@ Public Class SliderSet_Class
             ' Ola 7e rounds 4-5 (r19k-01b, r19k-03): the taken half of the one walk by the loader's law (NifShapesByLoaderLaw: TakesShape -
             ' the class, its geometry and a shader with a material), whose other half SetAsideUntakenShapes reads. Editor_Form /
             ' MergeShapesHelper / PhysicsWeightCollapseHelper that need BSTriShape-specific paths must TryCast at the access site.
-            For Each kv In NifShapesByLoaderLaw().Taken
-                _NifShapeByNameCache.Add(kv.Key, kv.Value)
-            Next
+            AsignarBloques()
         End If
 
         If Not IsNothing(OSDContent_Local) AndAlso Not IsNothing(OSDContent_Local.Blocks) Then
@@ -3525,11 +3566,10 @@ Public Class SliderSet_Class
         Return Nothing
     End Function
 
-    Friend Function GetNifShapeByNameCached(name As String) As INiShape
+    ''' <summary>The NIF block of <paramref name="shape"/> (AsignarBloques); Nothing while the shape data is not loaded.</summary>
+    Friend Function BloqueDe(shape As Shape_class) As INiShape
         EnsureShapeDataLookupCache()
-        Dim result As INiShape = Nothing
-        If _NifShapeByNameCache.TryGetValue(name, result) Then Return result
-        Return Nothing
+        Return If(_ShapeDataLookupCacheValid, shape.BloqueDelNif, Nothing)
     End Function
 
     ''' <summary>
@@ -3631,7 +3671,7 @@ Public Class SliderSet_Class
         ' GetShapeDataSignature() can detect .bgsm/.bgem changes without reloading the NIF first.
         CachedMaterialPaths.Clear()
         If NIFContent IsNot Nothing Then
-            For Each rm In NIFContent.BaseMaterials.Values
+            For Each rm In NIFContent.Materiales().Select(Function(x) x.Material)
                 If rm IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(rm.path) Then
                     CachedMaterialPaths.Add(rm.path)
                 End If
@@ -3646,7 +3686,7 @@ Public Class SliderSet_Class
     Public Sub UnloadShapeData(Optional clearFileSignatures As Boolean = False)
         WM_RenderExtensions.ReleaseViewsOf(Me)
         OSP_Project_Class.ForgetLoadedShapeDataSlot(Me)
-        InvalidateShapeDataLookupCache()
+        SoltarBloques()
 
         ' Limpieza explicita ANTES de soltar la referencia. NiflySharp.NifFile.Clear()
         ' vacia Blocks + Header.strings/blockTypes/blockTypeIndices/blockSizes. Sin
@@ -3667,11 +3707,11 @@ Public Class SliderSet_Class
             If OSDContent_External IsNot Nothing AndAlso OSDContent_External.Blocks IsNot Nothing Then OSDContent_External.Blocks.Clear()
         Catch
         End Try
-        ' BaseMaterials del viejo NIFContent: los FO4UnifiedMaterial_Class tienen
+        ' Los materiales del viejo NIFContent: los FO4UnifiedMaterial_Class tienen
         ' byte[] del BGSM/BGEM parseado. Si alguna estructura de NiflySharp los
         ' retiene via el shader ref, limpiar explicitamente ayuda.
         Try
-            If NIFContent IsNot Nothing AndAlso NIFContent.BaseMaterials IsNot Nothing Then NIFContent.BaseMaterials.Clear()
+            NIFContent?.VaciarMateriales()
         Catch
         End Try
 
@@ -3719,18 +3759,30 @@ Public Class SliderSet_Class
     ''' <summary>Efectivo GARANTIZADO, sin depender de que la shapedata esté cargada. Hace falta
     ''' porque la lista descarga cada sliderset justo después de cargarlo y UnloadShapeData pone el
     ''' campo en 0: quien leía el campo crudo (el build interno) horneaba 0 y BORRABA los tacones.
-    ''' Resuelve por sidecar primero — no necesita el NIF — y sólo carga shapedata si el juego lo
-    ''' exige (SSE, donde el valor vive dentro del NIF fuente).</summary>
+    ''' Resuelve por sidecar primero — no necesita el NIF — y, si no hay, carga la shapedata, que resuelve
+    ''' con la función completa (<see cref="ReadhighHeel"/>) en los dos juegos: en Skyrim el valor vive en
+    ''' el NIF fuente y en Fallout 4 puede estar en ese NIF, en los json o en un .txt.</summary>
     Public Function ResolveEffectiveHighHeel(Optional context As ProjectLoadContext = Nothing) As Double
         If ShapeDataLoaded Then Return HighHeelHeight
         Dim v As Double
-        If HighHeels.TryReadHeightFile(HighHeelSidecarPath, v) Then Return v
-        Dim legacy As String = HighHeelSidecarLegacyPath
-        If legacy.Length > 0 AndAlso HighHeels.TryReadHeightFile(legacy, v) Then Return v
-        If Config_App.Current.Game = Config_App.Game_Enum.Fallout4 Then Return DetectHighHeelFromHHSRegistry()
+        If LeerSidecarDeTacones(v) Then Return v
+#If DEBUG Then
+        ' WmMismaEscenaGate --mode repeated-names [heels build]: the height by the json alone, as it was
+        If WM_RenderExtensions.GateMutantOn("wm-heels-unloaded") Then
+            HighHeels.Registry.TryGet(IO.Path.GetRelativePath(Directorios.Fallout4data, OutputFullPathBase & ".nif"), v)
+            Return v
+        End If
+#End If
         Dim self As SliderSet_Class = Me
         If OSP_Project_Class.Load_and_Check_Shapedata(self, context) Then Return HighHeelHeight
         Return 0
+    End Function
+
+    ''' <summary>La altura AUTORIZADA: el sidecar .hht del proyecto (el canónico, y si no el del path histórico). False si no hay ninguno.</summary>
+    Private Function LeerSidecarDeTacones(ByRef altura As Double) As Boolean
+        If HighHeels.TryReadHeightFile(HighHeelSidecarPath, altura) Then Return True
+        Dim legacy As String = HighHeelSidecarLegacyPath
+        Return legacy.Length > 0 AndAlso HighHeels.TryReadHeightFile(legacy, altura)
     End Function
 
     ''' <summary>Los DOS campos que el canónico mantiene por slider. <c>NaN</c> = el campo quedó en el
@@ -4166,7 +4218,8 @@ Public Class SliderSet_Class
     ''' <b>CARGAR</b> un NIF de ese tamaño: <b>486 ms</b>, y <c>Merge_Proyecto</c> carga el source en CADA
     ''' iteración. La instantánea completa sale <b>x1,25</b> de esa operación que el merge ya paga — del
     ''' orden del flujo, no un costo nuevo de otra magnitud.</para></summary>
-    Friend Function TomarInstantanea() As InstantaneaDeMerge
+    ''' <param name="normalizar">False = el NIF vivo no cambia al fotografiarlo (<c>Save_To_Bytes_Manolo</c>): para quien puede terminar sin tocar el proyecto.</param>
+    Friend Function TomarInstantanea(Optional normalizar As Boolean = True) As InstantaneaDeMerge
         Dim inst As New InstantaneaDeMerge With {
             .NodoPrevio = Nodo.CloneNode(True),
             .Altura = HighHeelHeight,
@@ -4183,7 +4236,7 @@ Public Class SliderSet_Class
         ' El NIF es lo caro y por eso está justificado arriba con la medición.
         Try
             If NIFContent IsNot Nothing AndAlso NIFContent.Blocks IsNot Nothing Then
-                inst.NifBytes = NIFContent.Save_To_Bytes_Manolo()
+                inst.NifBytes = NIFContent.Save_To_Bytes_Manolo(normalizar)
             End If
         Catch ex As Exception
             ' Sin bytes del NIF la restauración deja la geometría como esté y lo DICE: es peor callarlo.
@@ -4204,14 +4257,18 @@ Public Class SliderSet_Class
     ''' <para>⛔ NO TIRA. Se la llama desde un <c>Finally</c> mientras puede haber una excepción original en
     ''' vuelo, y una excepción acá la reemplazaría —el usuario perdería la causa real—. Misma ley que el
     ''' <c>Dispose</c> del lote.</para></summary>
-    Friend Sub RestaurarDesde(inst As InstantaneaDeMerge)
-        If inst Is Nothing Then Return
+    ''' <returns>False: no se pudo, y el proyecto quedó a medias.</returns>
+    Friend Function RestaurarDesde(inst As InstantaneaDeMerge) As Boolean
+        If inst Is Nothing Then Return False
         Try
             WM_RenderExtensions.ReleaseViewsOf(Me)
-            Dim padre = Nodo.ParentNode
-            If padre IsNot Nothing AndAlso inst.NodoPrevio IsNot Nothing Then
-                padre.ReplaceChild(inst.NodoPrevio, Nodo)
-                Nodo = inst.NodoPrevio
+            ' Una copia del nodo guardado: la instantanea puede servir mas de una vez. El del editor es un clon que no cuelga del documento hasta que se guarda: tambien vuelve.
+            Dim previo = inst.NodoPrevio?.CloneNode(True)
+            If WM_RenderExtensions.GateMutantOn("layering-restore-fails") Then Throw New InvalidOperationException("the gate's failure")
+            If WM_RenderExtensions.GateMutantOn("restore-attached-only") AndAlso Nodo.ParentNode Is Nothing Then previo = Nothing
+            If previo IsNot Nothing Then
+                Nodo.ParentNode?.ReplaceChild(previo, Nodo)
+                Nodo = previo
             End If
             Lee_SlidersAndShapes()
             InvalidateAllLookupCaches()
@@ -4230,6 +4287,7 @@ Public Class SliderSet_Class
             If inst.NifBytes IsNot Nothing Then
                 Dim nuevo As New Nifcontent_Class_Manolo()
                 nuevo.Load_Manolo(inst.NifBytes)
+                SoltarBloques()
                 NIFContent = nuevo
             End If
 
@@ -4243,11 +4301,13 @@ Public Class SliderSet_Class
             ' `Merge_Proyecto` del bucle la encuentra usable.
             ShapeDataLoaded = True
             SetAsideUntakenShapes()
+            Return True
         Catch ex As Exception
             Dim m = ex.Message
             Logger.LogLazy(Function() $"[MERGE] no pude restaurar la madre en memoria tras un merge fallido: {m}")
+            Return False
         End Try
-    End Sub
+    End Function
 
     Public Sub Lee_SlidersAndShapes()
         _slidersVersion += 1
@@ -4273,62 +4333,24 @@ Public Class SliderSet_Class
     '''  1) AUTORIZADO — el sidecar .hht del proyecto (canónico, y el path histórico como fallback).
     '''     Si existe, es la verdad, INCLUIDO "Height=0": así un proyecto puede afirmar "no tiene
     '''     tacones" en vez de volver a caer en la autodetección en cada carga.
-    '''  2) DETECCIÓN (import de lo que trajo el mod) — game-gated, y NUNCA lee artefactos de
-    '''     SALIDA de WM: ese bucle salida→entrada era el que resucitaba un 0 recién grabado.</summary>
+    '''  2) DETECCIÓN (import de lo que trajo el mod) — lo que el plugin del juego lee para la malla que construye el proyecto.</summary>
     ''' <param name="nif">The NIF to detect from; Nothing = the project's own (NIFContent).</param>
     Public Sub ReadhighHeel(Optional nif As Nifcontent_Class_Manolo = Nothing)
-        Dim authored As Double
-        If HighHeels.TryReadHeightFile(HighHeelSidecarPath, authored) Then
-            HighHeelHeight = authored
-            HighHeelAuthored = True
-            Exit Sub
-        End If
-        Dim legacy As String = HighHeelSidecarLegacyPath
-        If legacy.Length > 0 AndAlso HighHeels.TryReadHeightFile(legacy, authored) Then
-            HighHeelHeight = authored
-            HighHeelAuthored = True
-            Exit Sub
-        End If
-
-        HighHeelAuthored = False
-        HighHeelHeight = DetectHighHeel(If(nif, NIFContent))
+        Dim v As Double
+        HighHeelAuthored = LeerSidecarDeTacones(v)
+        HighHeelHeight = If(HighHeelAuthored, v, DetectHighHeel(If(nif, NIFContent)))
     End Sub
-    ''' <summary>Import automático desde lo que trajo el mod. FO4: el registro del plugin HHS
-    ''' (config del juego). SSE: el HH_OFFSET del NIF FUENTE. En ningún caso el NIF ni el .txt de
-    ''' SALIDA, que son artefactos que escribe WM.</summary>
+    ''' <summary>Import automático desde lo que trajo el mod, con la ley única de las dos apps (<see cref="HighHeels.ForInstalledMesh"/>).
+    ''' SSE: el HH_OFFSET del NIF FUENTE. FO4: lo que HHS lee para la malla de salida —json, extra data del NIF (el fuente, que es
+    ''' el que se construye), .txt de al lado y .txt de la carpeta del plugin—.
+    ''' <para>El .txt de al lado está en el path de salida: puede ser el que shipeó el mod o el que escribió WM. Es un IMPORT, y sólo se
+    ''' consulta cuando el proyecto NO tiene sidecar: un 0 explícito se escribe como "Height=0" y gana antes de llegar acá, así que
+    ''' no puede resucitar.</para>
+    ''' <para>Límite: si el juego toma la altura de un json o de la extra data, el .txt que escribe el build no la cambia.</para></summary>
     Private Function DetectHighHeel(nif As Nifcontent_Class_Manolo) As Double
-        Select Case Config_App.Current.Game
-            Case Config_App.Game_Enum.Fallout4
-                Dim v As Double = DetectHighHeelFromHHSRegistry()
-                If v <> 0 Then Return v
-                ' Último recurso: el .txt que hay en el path de salida. Sigue siendo un IMPORT y sólo
-                ' se consulta cuando el proyecto NO tiene sidecar: con el bit de autorizado, un 0
-                ' explícito se escribe como "Height=0" y GANA acá arriba, así que esto ya no puede
-                ' resucitarlo — que era el bucle salida→entrada real. Se mantiene porque para un
-                ' proyecto adoptado de un mod ese .txt es el dato que shipeó el mod, y quitarlo
-                ' dejaba en 0 silencioso a todo proyecto cuya única evidencia era ese archivo.
-                HighHeels.TryReadHeightFile(Me.OutputFullPathBase & ".txt", v)
-                Return v
-            Case Config_App.Game_Enum.Skyrim
-                Return DetectHighHeelFromNif(nif)
-        End Select
-        Return 0
-    End Function
-    ''' <summary>Match del registro HHS ANCLADO a frontera de separador. El match viejo era un
-    ''' EndsWith crudo y las keys que salen de los .txt de la carpeta del plugin son sólo el
-    ''' basename, así que una key "body.nif" le asignaba tacones a "...\femalebody.nif". Gana la
-    ''' key más larga (la más específica). El formato real de HHS sigue SIN VERIFICAR.</summary>
-    Private Function DetectHighHeelFromHHSRegistry() As Double
-        Return HighHeels.Registry.Match(Me.OutputFullPathBase & ".nif")
-    End Function
-    ''' <summary>HH_OFFSET tal como lo resuelve el motor: el PRIMERO del recorrido (la raíz antes
-    ''' que los hijos), NO el máximo. Verificado en skee/RaceMenu: SkeletonExtender.cpp usa
-    ''' FindExtraData, que es VisitObjects cortando en el primer hit, y mete el float en la pos Z
-    ''' del nodo "NPC". El máximo viejo mentía cuando un NIF traía dos HH_OFFSET distintos e
-    ''' ignoraba el de la RAÍZ (sólo miraba shapes). Y `Dim maxhh = 0` inferÍa INTEGER — el proyecto
-    ''' no fija OptionStrict/OptionInfer — así que un 3,7 del mod se leía 3 y se re-horneaba como 4.</summary>
-    Private Shared Function DetectHighHeelFromNif(nif As Nifcontent_Class_Manolo) As Double
-        Return HighHeels.HhOffsetOf(nif)
+        ' without the game's Data set there is no installed mesh: the key is empty. Skyrim SE reads the NIF, which needs no key; in Fallout 4 the law gives 0 without looking at the NIF
+        Dim data = Directorios.Fallout4data
+        Return HighHeels.ForInstalledMesh(If(String.IsNullOrEmpty(data), "", IO.Path.GetRelativePath(data, OutputFullPathBase & ".nif")), nif)
     End Function
     ''' <summary>
     ''' ¿Este sliderSet se construye en DOS pesos (<c>_0</c>/<c>_1</c>) o en uno solo?
@@ -4594,13 +4616,17 @@ Public Class SliderSet_Class
             Return n0
         End If
 #End If
-        Dim index = 0
-        Dim Nuevo As String = Prueba
-        While Not ShapeNameFree(Nuevo)
-            Nuevo = Prueba + "_" + index.ToString
-            index += 1
-        End While
-        Return Nuevo
+        Return If(ShapeNameFree(Prueba), Prueba, PrimerNombreLibre(Prueba, 0, Function(n) ShapeNameFree(n)))
+    End Function
+
+    ''' <summary>The first of <paramref name="nombre"/>_n, n from <paramref name="indice"/> up, that <paramref name="libre"/> takes. Leaves in
+    ''' <paramref name="indice"/> the one after it: who names several of one base goes on from there instead of trying the taken ones again.</summary>
+    Friend Shared Function PrimerNombreLibre(nombre As String, ByRef indice As Integer, libre As Func(Of String, Boolean)) As String
+        Do
+            Dim candidato = nombre & "_" & indice.ToString(CultureInfo.InvariantCulture)
+            indice += 1
+            If libre(candidato) Then Return candidato
+        Loop
     End Function
     ''' <summary>Nombre de dato libre: ningun &lt;Data&gt; lo usa en su texto Y ningun bloque del .osd local se llama asi (un
     ''' bloque huerfano con ese nombre haria que el dato nuevo resolviera a los dos y los sumara).</summary>
@@ -5121,13 +5147,9 @@ Public Class SliderSet_Class
         QuitarDelProyecto(Shape)
     End Sub
 
-    ''' <summary>La mitad del NIF de <see cref="RemoveShape"/>: el bloque de la shape, con su clausura y su animacion, y su material. Recibe el
-    ''' bloque: buscarlo por el nombre no distingue mayusculas (Shape_class.RelatedNifShape), y con el suyo ya borrado daba el de otra pieza.</summary>
+    ''' <summary>La mitad del NIF de <see cref="RemoveShape"/>: el bloque de la shape, con su clausura y su animacion, y su material
+    ''' (Nifcontent_Class_Manolo.RemoveShape_Manolo). Recibe el bloque.</summary>
     Friend Sub QuitarDelNif(enNif As NiflySharp.INiShape)
-        ' La entrada de BaseMaterials se va ANTES que el bloque, con la MISMA clave que el lector
-        ' (Shape_class.RelatedMaterial: RelatedNifShape.Name.String, case-sensitive). Si quedaba, una shape nueva con
-        ' ese nombre (Clone/Split la vuelven a proponer) heredaba el material de la borrada.
-        NIFContent.BaseMaterials.Remove(enNif.Name.String)
         NIFContent.RemoveShape_Manolo(enNif)
     End Sub
 
@@ -5137,6 +5159,7 @@ Public Class SliderSet_Class
         QuitarDatos(Sliders.SelectMany(Function(slid) slid.DatasDelOsp()).Where(Function(dat) dat.RelatedShape Is Shape).ToList())
         Nodo.RemoveChild(Shape.Nodo)
         Shapes.Remove(Shape)
+        Shape.BloqueDelNif = Nothing
         InvalidateAllLookupCaches()
     End Sub
 
@@ -5378,7 +5401,7 @@ Public Class Shape_class
         End Get
     End Property
 
-    ''' <summary>Ver <see cref="IRenderableShape.OccluderConDispositivo"/>. WM previsualiza una prenda SIN
+    ''' <summary>Ver <see cref="IRenderableShape.OccluderConDispositivo"/>. WM previsualiza una pieza suelta, SIN
     ''' actor: no hay tabla de biped, así que el slot occluder está vacío y el estado del motor con los dos
     ''' punteros nulos es False. S5 F4.4: en la vista suelta el resolver de la puesta no corre (SegmentVisibilityLaw).</summary>
     Public Property OccluderConDispositivo As Boolean = False Implements IRenderableShape.OccluderConDispositivo
@@ -5391,16 +5414,15 @@ Public Class Shape_class
     ''' <summary>Ola SSE S6 3.5b (IRenderableShape.EngineDynamicLoad): a project shape is loose (the biped puts nothing on): always Nothing.</summary>
     Public Property EngineDynamicLoad As Boolean? Implements IRenderableShape.EngineDynamicLoad
 
-    ''' <summary>Ver <see cref="IRenderableShape.OccluderSlotMask"/>. WM previsualiza una prenda SIN actor: no hay RACE de la que leer el
+    ''' <summary>Ver <see cref="IRenderableShape.OccluderSlotMask"/>. WM previsualiza una pieza suelta, SIN actor: no hay RACE de la que leer el
     ''' campo, asi que vale 0 (la raza no reserva ninguno). S5 F4.4 (P-1, decision del usuario 14-nov-2026; fo4_suelta_re 1.3): el juego no
     ''' oculta NINGUN segmento de una pieza suelta - tampoco el 160 del antebrazo -, asi que WM dibuja el 60 y el 160 (antes este valor era
     ''' <c>BipedSlots.SlotBitPipboy</c> y ocultaba el 160 de 137 NIF del corpus, fo4_suelta_re 3). La vista suelta no corre el resolver de la
     ''' puesta (SegmentVisibilityLaw, Not GameAttachLaw.IsActorPiece: rev-109).</summary>
     Public Property OccluderSlotMask As UInteger = 0UI Implements IRenderableShape.OccluderSlotMask
 
-    ''' <summary>Ver <see cref="IRenderableShape.OcclusionAsWornItem"/>. WM se queda en el camino de head
-    ''' part (False): sin actor no hay dueño de slot contra el cual comparar, así que ninguna partición
-    ''' puede desaparecer por "nadie ocupa su slot".</summary>
+    ''' <summary>Ver <see cref="IRenderableShape.OcclusionAsWornItem"/>. Nadie la lleva puesta (False): sin actor no hay dueño de slot
+    ''' contra el cual comparar, así que ninguna partición puede desaparecer por "nadie ocupa su slot".</summary>
     Public Property OcclusionAsWornItem As Boolean = False Implements IRenderableShape.OcclusionAsWornItem
 
     Public Property Nodo As XmlNode
@@ -5452,7 +5474,7 @@ Public Class Shape_class
     ''' are always BSTriShape so the factory always returns a BSTriShapeGeometry, but we keep
     ''' the IShapeGeometry abstraction here so SkinningHelper can stay polymorphic.
     ''' Cached lazily — resets when RelatedNifShape returns a new instance (e.g. after
-    ''' UnloadShapeData clears the NIF and a fresh load repopulates _NifShapeByNameCache).
+    ''' UnloadShapeData clears the NIF and a fresh load assigns the blocks again).
     ''' </summary>
     Private _cachedGeometry As IShapeGeometry
     Private _cachedGeometryFor As INiShape
@@ -5577,11 +5599,13 @@ Public Class Shape_class
     ''' </summary>
     Public ReadOnly Property RelatedNifShape As INiShape
         Get
-            Return Me.ParentSliderSet.GetNifShapeByNameCached(Me.Nombre)
+            Return Me.ParentSliderSet.BloqueDe(Me)
         End Get
     End Property
 
-
+    ''' <summary>This shape's block in the loaded NIF. Only its SliderSet writes and reads it (SliderSet_Class.AsignarBloques); everybody else reads
+    ''' <see cref="RelatedNifShape"/>.</summary>
+    Friend BloqueDelNif As INiShape
 
     Public Property ShowTexture As Boolean = True Implements IRenderableShape.ShowTexture
     Public Property ShowMask As Boolean = False Implements IRenderableShape.ShowMask
@@ -5595,18 +5619,11 @@ Public Class Shape_class
     Public Property TintColor As Color = Color.White Implements IRenderableShape.TintColor ' TINTE
     Public Property MaskedVertices As New HashSet(Of Integer)() Implements IRenderableShape.MaskedVertices
 
-    ''' <summary>⛔ <c>TryGetValue</c>, no el indexador: <c>BaseMaterials</c> es un diccionario y el
-    ''' indexador tira <c>KeyNotFoundException</c> si la clave falta — caso real, una shape del .osp
-    ''' cuyo bloque del NIF no quedó en el diccionario tras un rename que <c>Optimize</c> no reconstruyó.
-    ''' Ningún caller tiene Catch, y este lo consume el RENDER por frame vía <c>ShapeMaterial</c>, donde
-    ''' <c>MaterialData.MaterialBase</c> YA maneja el Nothing devolviendo un material vacío. Con el
-    ''' indexador, esa clave faltante propagaba una excepción desde adentro del bucle de dibujo.</summary>
+    ''' <summary>The material of this shape's block (Nifcontent_Class_Manolo.MaterialDe); Nothing without one, which the render, that reads it each
+    ''' frame through ShapeMaterial, takes as an empty material (MaterialData.MaterialBase).</summary>
     Public ReadOnly Property RelatedMaterial As Nifcontent_Class_Manolo.RelatedMaterial_Class
         Get
-            If IsNothing(RelatedNifShape) Then Return Nothing
-            Dim rel As Nifcontent_Class_Manolo.RelatedMaterial_Class = Nothing
-            Me.ParentSliderSet.NIFContent.BaseMaterials.TryGetValue(RelatedNifShape.Name.String, rel)
-            Return rel
+            Return Me.ParentSliderSet.NIFContent.MaterialDe(RelatedNifShape)
         End Get
     End Property
 
@@ -5661,14 +5678,24 @@ Public Class Shape_class
         End Get
     End Property
 
-    Public ReadOnly Property HasExternalSliders As Boolean
+    ''' <summary>The .osp and the .osd keep the slider data by shape name: with two shapes of one name it is the first's, and the other cannot have any
+    ''' (Slider_Data_class.RelatedShape).</summary>
+    Friend ReadOnly Property SusDatosPorNombre As Boolean
         Get
-            Return Me.ParentSliderSet.GetShapeHasExternalCached(Me.Target)
+            Return Me.ParentSliderSet.GetShapeByTargetCached(Me.Target) Is Me
         End Get
     End Property
+
+    ''' <summary>The project has external slider data of this shape (<see cref="SusDatosPorNombre"/>).</summary>
+    Public ReadOnly Property HasExternalSliders As Boolean
+        Get
+            Return SusDatosPorNombre AndAlso Me.ParentSliderSet.GetShapeHasExternalCached(Me.Target)
+        End Get
+    End Property
+    ''' <summary>The project has local slider data of this shape (<see cref="SusDatosPorNombre"/>).</summary>
     Public ReadOnly Property HasLocalSliders As Boolean
         Get
-            Return Me.ParentSliderSet.GetShapeHasLocalCached(Me.Target)
+            Return SusDatosPorNombre AndAlso Me.ParentSliderSet.GetShapeHasLocalCached(Me.Target)
         End Get
     End Property
     Public ReadOnly Property HasMixedSliders As Boolean
@@ -5699,13 +5726,11 @@ Public Class Shape_class
         End Set
     End Property
 
-    Private _gameAttach As GameAttachKind = GameAttachKind.BipedWorn
-    ''' <summary>Ola 7b, see <see cref="IRenderableShape.GameAttach"/>: a project shape builds an outfit piece, the model of an ARMA the game
-    ''' puts on through the biped (BipedWorn: the host's declared path); the project's source NIF decides a Fallout 4 *_faceBones.nif
-    ''' (GameAttachLaw.Resolve). S5 F7f (user decision D-S5-19 of 23-nov-2026, "Wardrobe Manager siempre como el archivo, tambien con la
-    ''' prenda sobre el cuerpo del preset"): the piece is LOOSE (ActorAssembly Loose: no actor puts it on), so no worn law applies
-    ''' (GameAttachLaw.IsActorPiece, the one trigger); the declared path only gives Q1's notice of the shapes the biped would leave out when
-    ''' worn (GameAttachLaw.LooseAttachNoticeOf) - a loose piece no host declares worn (Nif Explorer, the selectors) gets none.</summary>
+    Private _gameAttach As GameAttachKind = GameAttachKind.Unknown
+    ''' <summary>Ola 7b, see <see cref="IRenderableShape.GameAttach"/>: Unknown. A project is a NIF and its sliders: nothing in it says how the game
+    ''' uses the model (clothing, a body, an object), and Wardrobe Manager does not guess it (user decision D-S5-19 of 23-nov-2026: "Todo lo que
+    ''' asuma que es ropa, no lo hagas. Es como el archivo"). The piece is loose (ActorAssembly) and drawn as its file. The project's source NIF
+    ''' still decides a Fallout 4 *_faceBones.nif (GameAttachLaw.Resolve).</summary>
     Public Property GameAttach As GameAttachKind Implements IRenderableShape.GameAttach
         Get
             Return GameAttachLaw.Resolve(ParentSliderSet?.SourceFileFullPath, IR_NifContent, _gameAttach)
@@ -6315,8 +6340,7 @@ Public Class Slider_Data_class
                                                 slider As Slider_class,
                                                 sliderSet As SliderSet_Class,
                                                 osdFilename As String) As OSD_Block_Class
-        Dim targetDatas = slider.Datas.Where(
-            Function(d) d.Target.Equals(targetShape.Target, StringComparison.OrdinalIgnoreCase)).ToList()
+        Dim targetDatas = slider.Datas.Where(Function(d) d.RelatedShape Is targetShape).ToList()
         If targetDatas.Any(Function(d) d.Islocal) Then
             targetDatas = targetDatas.Where(Function(d) d.Islocal).ToList()
         End If

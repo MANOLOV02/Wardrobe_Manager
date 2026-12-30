@@ -1,9 +1,10 @@
 ﻿Imports NiflySharp
 
 ''' <summary>
-''' Lo que comparten Split y Clone cuando dan de alta una shape NUEVA en el proyecto a partir de otra: el material
-''' propio, el nodo &lt;Shape&gt; del .osp + su Shape_class, y los morphs (bloques OSD locales) del nuevo nombre.
-''' ⛔ SEDE UNICA: Split y Clone no pueden divergir en ninguna de estas tres cosas.
+''' Lo que comparten Split y Clone cuando dan de alta una shape NUEVA en el proyecto a partir de otra: el nodo &lt;Shape&gt;
+''' del .osp + su Shape_class, y los morphs (bloques OSD locales) del nuevo nombre. El bloque del NIF, su material y su
+''' animacion los da <see cref="Nifcontent_Class_Manolo.ClonarShapeConAnimacion"/>.
+''' ⛔ SEDE UNICA: Split y Clone no pueden divergir en ninguna de estas cosas.
 ''' <para>NO incluye "reescribir el original": eso es exclusivo de Split (que compacta el espacio de vertices de la
 ''' mitad original). Clone no toca ningun bloque del original — igual que <c>OutfitProject::DuplicateShape</c> de
 ''' Outfit Studio, que sólo hace <c>CopySet</c> (OutfitProject.cpp:5351-5401).</para>
@@ -23,23 +24,6 @@ Friend NotInheritable Class ShapeDuplicacionNucleo
             sliderSet.InvalidateAllLookupCaches()
             Throw New InvalidOperationException($"This project's NIF could not be changed to {que} the shapes. Nothing was changed." & vbCrLf & vbCrLf & $"Details: {ex.Message}", ex)
         End Try
-    End Sub
-
-    ''' <summary>Alta del material del nuevo en <c>BaseMaterials</c>: wrapper propio Y material propio
-    ''' (<see cref="FO4UnifiedMaterial_Class.DuplicarConEstado"/>), con el mismo path. Ley: "una copia por shape,
-    ''' como en la carga" — dos shapes que nombran el mismo .bgsm cargan dos objetos. Antes Split compartia el MISMO
-    ''' objeto material entre las dos mitades: editar una editaba la otra.</summary>
-    Public Shared Sub RegistrarMaterial(sliderSet As SliderSet_Class, nombreNifOrigen As String, nombreNuevo As String)
-        Dim bm = sliderSet.NIFContent.BaseMaterials
-        Dim orig As Nifcontent_Class_Manolo.RelatedMaterial_Class = Nothing
-        ' SIEMPRE se asigna (no "si falta"): una entrada vieja con ese nombre —de una shape borrada antes, que
-        ' Check_Unique_Shapename vuelve a proponer— le daria al nuevo el material de OTRA shape.
-        If bm.TryGetValue(nombreNifOrigen, orig) Then
-            bm(nombreNuevo) = New Nifcontent_Class_Manolo.RelatedMaterial_Class With {
-                .path = orig.path,
-                .material = orig.material?.DuplicarConEstado()
-            }
-        End If
     End Sub
 
     ''' <summary>Nodo &lt;Shape&gt; del .osp (insertado tras el original) y su Shape_class (insertada tras el original
@@ -67,12 +51,12 @@ Friend NotInheritable Class ShapeDuplicacionNucleo
         Return nueva
     End Function
 
-    ''' <summary>Los datos de un slider que apuntan a la shape (los LOCALES tienen prioridad si hay de los dos) y, por
+    ''' <summary>Los datos de un slider que son de la shape (<see cref="Slider_Data_class.RelatedShape"/>: con dos del mismo nombre, los de la
+    ''' primera no son de la segunda; los LOCALES tienen prioridad si hay de los dos) y, por
     ''' cada uno, la foto de sus diffs tomada ANTES de cualquier materializacion. Los bloques externos son de solo
     ''' lectura: se leen, nunca se escriben.</summary>
     Public Shared Function DatosDeLaShape(slider As Slider_class, shape As Shape_class) As (Datos As List(Of Slider_Data_class), Diffs As List(Of List(Of List(Of OSD_DataDiff_Class))))
-        Dim datos = slider.Datas.Where(
-            Function(d) d.Target.Equals(shape.Target, StringComparison.OrdinalIgnoreCase)).ToList()
+        Dim datos = slider.Datas.Where(Function(d) d.RelatedShape Is shape).ToList()
         If datos.Any(Function(d) d.Islocal) Then datos = datos.Where(Function(d) d.Islocal).ToList()
         Dim diffs As New List(Of List(Of List(Of OSD_DataDiff_Class)))
         For Each dat In datos

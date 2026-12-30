@@ -23,6 +23,9 @@ Public Class HkxPoseImport_Form
     Private _suppressFrameEvents As Boolean
     Private _suppressPlaybackIntervalEvents As Boolean
     Private HasSaved As Boolean = False
+    ''' <summary>The names of the animations of two actors (BehaviorClipEnumerator.NombresDePareados), read while the user picks.</summary>
+    Private ReadOnly _pareados As Threading.Tasks.Task(Of HashSet(Of String))
+    Private _suppressActorEvents As Boolean
 
     Public ReadOnly Property ImportedResult As HkxPoseImportHelper.ImportResult
         Get
@@ -60,6 +63,7 @@ Public Class HkxPoseImport_Form
         Dim isFo4 As Boolean = Config_App.Current.Game = Config_App.Game_Enum.Fallout4
         CheckBoxSaveSam.Enabled = isFo4
         CheckBoxSaveSam.Checked = isFo4 AndAlso WM_Config.Current.Setting_ExportSam
+        _pareados = Threading.Tasks.Task.Run(Function() BehaviorClipEnumerator.NombresDePareados(AddressOf FilesDictionary_class.GetBytes))
     End Sub
 
     Private Sub CheckBoxSaveSam_CheckedChanged(sender As Object, e As EventArgs) Handles CheckBoxSaveSam.CheckedChanged
@@ -248,7 +252,33 @@ Public Class HkxPoseImport_Form
         Return _player IsNot Nothing AndAlso _player.IsPlaying
     End Function
 
-    Private Sub LoadSelectedHkx(key As String)
+    ''' <summary>The generator the file plays under. This window has no behavior graph: the name says that the file is of two actors, and in Skyrim SE, when either of
+    ''' them fits the skeleton, the user chooses which one (P-S8-8 (a)).</summary>
+    Private Function GeneradorDelArchivo(source As HkxByteSource, actor As Integer) As GeneradorSincronizado
+        If Not BehaviorClipEnumerator.EsDePareado(source.DisplayPath, _pareados.Result) Then Return GeneradorSincronizado.SinGenerador
+        Dim posibles = HkxPoseImportSession.GeneradoresDelArchivoPareado(_skeletonSource?.Bytes, source.Bytes)
+        If posibles.Count = 1 Then Return posibles(0)
+        _suppressActorEvents = True
+        ComboBoxActor.Items.Clear()
+        ComboBoxActor.Items.AddRange(posibles.Select(Function(g) If(g.Prefijo = "", "Actor: no prefix", $"Actor: {g.Prefijo}")).ToArray())
+        ComboBoxActor.SelectedIndex = actor
+        ComboBoxActor.Visible = True
+        _suppressActorEvents = False
+        Return posibles(actor)
+    End Function
+
+    Private Sub ComboBoxActor_SelectedIndexChanged(sender As Object, e As EventArgs) Handles ComboBoxActor.SelectedIndexChanged
+        If _suppressActorEvents OrElse ComboBoxActor.SelectedIndex < 0 Then Return
+        PreviewDebounceTimer.Stop()
+        StopPlayback()
+        Dim frame = CurrentFrame(), nombre = TextBoxPoseName.Text
+        LoadSelectedHkx(_lastKey, ComboBoxActor.SelectedIndex)
+        If _session Is Nothing Then Return
+        TextBoxPoseName.Text = nombre
+        FrameSlider.Value = Math.Min(frame, FrameSlider.Maximum)
+    End Sub
+
+    Private Sub LoadSelectedHkx(key As String, Optional actor As Integer = 0)
         _session = Nothing
         _player = Nothing
         _lastResult = Nothing
@@ -256,6 +286,7 @@ Public Class HkxPoseImport_Form
         DictionaryPicker_Control1.HostAllowsOk = False
         FrameSlider.Enabled = False
         ButtonPlay.Enabled = False
+        ComboBoxActor.Visible = False
 
         If _selectedSliderSet Is Nothing Then
             SetStatus("No selected slider set. Select a project in Wardrobe Manager before importing HKX poses.", True)
@@ -282,7 +313,7 @@ Public Class HkxPoseImport_Form
                                                    SkeletonInstance.Default,
                                                    animationSource.DisplayPath,
                                                    If(_skeletonSource?.DisplayPath, ""),
-                                                   GeneradorSincronizado.SinGenerador)
+                                                   GeneradorDelArchivo(animationSource, actor))
 
             _player = New HkxAnimationPlayer(_session)
 

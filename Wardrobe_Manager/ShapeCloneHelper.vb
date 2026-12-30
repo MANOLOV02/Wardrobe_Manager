@@ -31,12 +31,11 @@ Public NotInheritable Class ShapeCloneHelper
         Dim morphs = sliderSet.Sliders.Select(
             Function(sl) (Slider:=sl, Diffs:=ShapeDuplicacionNucleo.CopiarDiffs(ShapeDuplicacionNucleo.DatosDeLaShape(sl, shape).Diffs.SelectMany(Function(d) d).SelectMany(Function(b) b)))).ToList()
 
-        ' Clon del bloque + animacion (sede unica en la libreria: la comparte Split) y su material, con vuelta atras si falla.
+        ' Clon del bloque + material + animacion (sede unica en la libreria: la comparte Split), con vuelta atras si falla.
         Dim ajenos = 0
         ShapeDuplicacionNucleo.CambiarNif(sliderSet, "clone",
             Sub()
                 ajenos = sliderSet.NIFContent.ClonarShapeConAnimacion(origNif, nombreNuevo).Ajenos
-                ShapeDuplicacionNucleo.RegistrarMaterial(sliderSet, origNif.Name.String, nombreNuevo)
             End Sub)
 
         Dim nueva = ShapeDuplicacionNucleo.AgregarShapeAlProyecto(shape, sliderSet, nombreNuevo, heredarDataFolder:=False)

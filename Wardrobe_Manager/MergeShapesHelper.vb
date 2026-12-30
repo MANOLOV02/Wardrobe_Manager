@@ -26,22 +26,44 @@ Public Class MergeShapesHelper
     End Function
 
     Public Shared Function AreCompatible(shapes As IEnumerable(Of Shape_class)) As Boolean
+        Return WhyIncompatible(shapes) Is Nothing
+    End Function
+
+    ''' <summary>Why these shapes cannot be one, as the window says it; Nothing if they can: one shape has one shader, and its vertices either all have the weights of its
+    ''' skin or none has.</summary>
+    Public Shared Function WhyIncompatible(shapes As IEnumerable(Of Shape_class)) As String
         Dim types = shapes.Select(Function(s) GetShaderType(s)).Distinct().ToList()
-        Return types.Count = 1 AndAlso types(0) IsNot Nothing
+        If types.Count <> 1 OrElse types(0) Is Nothing Then Return "Incompatible shaders (BGEM vs BGSM). All shapes must use the same shader type."
+        If shapes.Select(Function(s) s.RelatedNifSkin Is Nothing).Distinct().Count() > 1 Then Return "Incompatible skins: some shapes follow the bones and others do not. All shapes must have a skin, or none."
+        Return Nothing
     End Function
 
     ''' <summary>One shape has to hold everything: its vertices are counted in 16 bits in the file (nif.xml, "Num Vertices"), its triangles as
-    ''' <see cref="IShapeGeometry.MaxTriangleCount"/> says, and a vertex names its bone with one byte (nif.xml, BSVertexData and SkinPartition
-    ''' "Bone Indices"), so the merged palette holds up to 256. Called before anything changes, so the project stays as it was.</summary>
-    Private Shared Sub ThrowIfOverFormatLimits(target As IShapeGeometry, donors As IEnumerable(Of IShapeGeometry), bones As Integer)
+    ''' <see cref="IShapeGeometry.MaxTriangleCount"/> says, and its palette up to the bones the game takes (<see cref="EngineSkinLaw.MaxPaletteBones"/>; a palette
+    ''' the merge does not make longer than the target's is not its business). Called before anything changes, so the project stays as it was.</summary>
+    ''' <param name="tenia">The bones the target has before the merge.</param>
+    Private Shared Sub ThrowIfOverFormatLimits(nif As Nifcontent_Class_Manolo, target As IShapeGeometry, donors As IEnumerable(Of IShapeGeometry), tenia As Integer, bones As Integer)
         Dim vertices = target.VertexCount + donors.Sum(Function(d) d.VertexCount)
         Dim triangles = target.TriangleCount + donors.Sum(Function(d) d.TriangleCount)
         If vertices > UShort.MaxValue Then Throw New InvalidOperationException($"The merged shape would have {vertices} vertices and the game's file format holds up to {UShort.MaxValue} per shape. Nothing was changed.")
         If triangles > target.MaxTriangleCount Then Throw New InvalidOperationException($"The merged shape would have {triangles} triangles and the game's file format holds up to {target.MaxTriangleCount} per shape. Nothing was changed.")
-        If bones > Byte.MaxValue + 1 Then Throw New InvalidOperationException($"The merged shape would have {bones} bones and the game's file format holds up to {Byte.MaxValue + 1} per shape. Nothing was changed.")
+        Dim entran = EngineSkinLaw.PaletteFits(nif, bones)
+#If DEBUG Then
+        ' ShapeCloneGate's directed mutant: what a byte can name, the limit before 28-dec-2026.
+        If WM_RenderExtensions.GateMutantOn("merge-bones-byte") Then entran = bones <= Byte.MaxValue + 1
+#End If
+        If bones > tenia AndAlso Not entran Then
+            Dim skyrim = NifSceneVisibility.TracedEngine(nif)
+            Throw New InvalidOperationException($"The merged shape would have {bones} bones and {If(skyrim.HasValue, If(skyrim.Value, "Skyrim SE", "Fallout 4"), "the game")} takes up to {EngineSkinLaw.MaxPaletteBones(nif)} per shape. Nothing was changed.")
+        End If
     End Sub
 
-    Public Shared Sub Merge(targetShape As Shape_class, donorShapes As List(Of Shape_class), sliderSet As SliderSet_Class)
+    ''' <summary>Merges <paramref name="donorShapes"/> into <paramref name="targetShape"/>. <paramref name="puedeRecibirDatos"/> is asked for the target
+    ''' once the merge is known to fit the format and before anything changes: the donors' slider data are written by the target's name
+    ''' (ShapeRenameHelper.OfrecerRenombre).</summary>
+    ''' <returns>False: <paramref name="puedeRecibirDatos"/> said no, and nothing changed.</returns>
+    Public Shared Function Merge(targetShape As Shape_class, donorShapes As List(Of Shape_class), sliderSet As SliderSet_Class,
+                                 puedeRecibirDatos As Func(Of Shape_class, Boolean)) As Boolean
         ' Unified merge — works for the BSTriShape family AND NiTriShape family.  Per-vertex
         ' positions/normals/tangents/etc. are concatenated via ShapeArrays (polymorphic);
         ' per-vertex skin comes through ShapeArrays.Skinning (flat ShapeSkinningData).
@@ -49,6 +71,8 @@ Public Class MergeShapesHelper
         Dim targetNifRaw As INiShape = targetShape.RelatedNifShape
         If targetNifRaw Is Nothing Then Throw New InvalidOperationException("Target shape has no NIF data.")
         If donorShapes.Count = 0 Then Throw New InvalidOperationException("No donor shapes specified.")
+        Dim porQueNo = WhyIncompatible(donorShapes.Prepend(targetShape))
+        If porQueNo IsNot Nothing Then Throw New InvalidOperationException(porQueNo)
 
         Dim targetGeom As IShapeGeometry = targetShape.IR_Geometry
 
@@ -160,7 +184,10 @@ Public Class MergeShapesHelper
                 Next
             Next
         End If
-        ThrowIfOverFormatLimits(targetGeom, donorShapes.Select(Function(d) d.IR_Geometry), If(niMergedBoneNifIndices, mergedBoneNifIndices).Count)
+        Dim nTargetBones As Integer = If(targetSkin IsNot Nothing, targetSkin.Bones.Indices.Count,
+                                         If(niSkinInst IsNot Nothing, niSkinInst.Bones.Indices.Count, 0))
+        ThrowIfOverFormatLimits(sliderSet.NIFContent, targetGeom, donorShapes.Select(Function(d) d.IR_Geometry), nTargetBones, If(niMergedBoneNifIndices, mergedBoneNifIndices).Count)
+        If Not puedeRecibirDatos(targetShape) Then Return False
 
         ' ── 1c. WHERE THE GAME DRAWS (pre-S7 paso 14, decisions of the user of 16-dic: the reference is the game) ──
         ' Step 2 appends the donor's vertices to the target's buffer. Each one is first taken, bone by bone, from where the game draws it in
@@ -169,8 +196,6 @@ Public Class MergeShapesHelper
         ' vertex drawn with the same bits in both is not touched; the target is never moved. Computed before any geometry changes.
         Dim espacios = EspacioDeShape.EspaciosDibujados(donorShapes.Concat({targetShape}), sliderSet)
         Dim espTarget = espacios(targetShape)
-        Dim nTargetBones As Integer = If(targetSkin IsNot Nothing, targetSkin.Bones.Indices.Count,
-                                         If(niSkinInst IsNot Nothing, niSkinInst.Bones.Indices.Count, 0))
         Dim mapasDonante As New List(Of EspacioDeShape.Traspaso())()
 
         ' ── 2. Snapshot target + donors polymorphically, compute donor vertex offsets ──
@@ -423,7 +448,8 @@ Public Class MergeShapesHelper
         Next
 
         sliderSet.InvalidateAllLookupCaches()
-    End Sub
+        Return True
+    End Function
 
     ''' <summary>
     ''' Merge-specific segmentation handling for BSSubIndexTriShape.  Called after

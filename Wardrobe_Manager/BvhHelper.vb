@@ -2,11 +2,14 @@
 Imports OpenTK.Mathematics
 
 ''' <summary>
-''' Shared BVH infrastructure used by OcclusionRaytracer and ConformHelper.
+''' Shared BVH infrastructure used by ClothSurface and ConformHelper.
 ''' Defines the AABB structure, BvhNode class, and the generic BuildBvh function.
 ''' Members are accessible without module prefix throughout the assembly.
 ''' </summary>
 Friend Module BvhHelper
+
+    ''' <summary>Below this many elements a half is built in the same thread: handing it over costs more than it saves. It does not change the tree.</summary>
+    Friend Const ParallelFrom As Integer = 1024
 
     Friend Structure AABB
         Public Min As Vector3
@@ -31,26 +34,6 @@ Friend Module BvhHelper
                 Return (Min + Max) * 0.5F
             End Get
         End Property
-
-        ''' <summary>Slab-method AABB vs ray test. dirInv = 1/direction (use SafeInv).</summary>
-        Public Function Intersects(orig As Vector3, dirInv As Vector3) As Boolean
-            Dim tx1 = (Min.X - orig.X) * dirInv.X
-            Dim tx2 = (Max.X - orig.X) * dirInv.X
-            Dim tmin = Math.Min(tx1, tx2)
-            Dim tmax = Math.Max(tx1, tx2)
-
-            Dim ty1 = (Min.Y - orig.Y) * dirInv.Y
-            Dim ty2 = (Max.Y - orig.Y) * dirInv.Y
-            tmin = Math.Max(tmin, Math.Min(ty1, ty2))
-            tmax = Math.Min(tmax, Math.Max(ty1, ty2))
-
-            Dim tz1 = (Min.Z - orig.Z) * dirInv.Z
-            Dim tz2 = (Max.Z - orig.Z) * dirInv.Z
-            tmin = Math.Max(tmin, Math.Min(tz1, tz2))
-            tmax = Math.Min(tmax, Math.Max(tz1, tz2))
-
-            Return tmax >= tmin AndAlso tmax > 0.0F
-        End Function
 
         ''' <summary>Min squared distance from point p to this AABB. Returns 0 if p is inside.</summary>
         Public Function MinSqDist(p As Vector3) As Single
@@ -104,9 +87,40 @@ Friend Module BvhHelper
         Array.Sort(indices, offset, count, Comparer(Of Integer).Create(Function(a, ab) centroids(a)(axis).CompareTo(centroids(ab)(axis))))
 
         Dim mid = count \ 2
-        node.Left = BuildBvh(bounds, centroids, indices, offset, mid, depth + 1)
-        node.Right = BuildBvh(bounds, centroids, indices, offset + mid, count - mid, depth + 1)
+        ' Each half sorts its own range only: the tree is the same, built by one thread or by several.
+        If count > ParallelFrom Then
+            Threading.Tasks.Parallel.Invoke(Sub() node.Left = BuildBvh(bounds, centroids, indices, offset, mid, depth + 1),
+                                            Sub() node.Right = BuildBvh(bounds, centroids, indices, offset + mid, count - mid, depth + 1))
+        Else
+            node.Left = BuildBvh(bounds, centroids, indices, offset, mid, depth + 1)
+            node.Right = BuildBvh(bounds, centroids, indices, offset + mid, count - mid, depth + 1)
+        End If
         Return node
     End Function
+
+    ''' <summary>
+    ''' The element of the tree nearest to <paramref name="p"/>: the closer child first, and whatever cannot beat the best so far is skipped.
+    ''' <paramref name="sqDist"/> gives the squared distance to one element; Single.MaxValue = it does not count.
+    ''' </summary>
+    ''' <param name="bestSq">In: how far to look (squared, exclusive). Out: the squared distance found.</param>
+    ''' <param name="best">The element found; untouched when there is none.</param>
+    Friend Sub Nearest(node As BvhNode, p As Vector3, sqDist As Func(Of Integer, Single), ByRef bestSq As Single, ByRef best As Integer)
+        If node.Bounds.MinSqDist(p) >= bestSq Then Return
+        If node.IsLeaf Then
+            For Each i In node.LeafIndices
+                Dim sq = sqDist(i)
+                ' Not (<), and not >=: a degenerate triangle gives NaN, and NaN is nearer than nothing.
+                If Not (sq < bestSq) Then Continue For
+                bestSq = sq
+                best = i
+            Next
+        ElseIf node.Left.Bounds.MinSqDist(p) <= node.Right.Bounds.MinSqDist(p) Then
+            Nearest(node.Left, p, sqDist, bestSq, best)
+            Nearest(node.Right, p, sqDist, bestSq, best)
+        Else
+            Nearest(node.Right, p, sqDist, bestSq, best)
+            Nearest(node.Left, p, sqDist, bestSq, best)
+        End If
+    End Sub
 
 End Module
