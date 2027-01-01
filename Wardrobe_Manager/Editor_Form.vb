@@ -2293,10 +2293,12 @@ Public Class Editor_Form
         Using frm As New DictionaryFilePicker_Form(filtered, dict_used.RootPrefix, dict_used.AllowedExtensions, initialKey)
             If frm.ShowDialog() = DialogResult.OK Then
                 Dim sel = frm.DictionaryPicker_Control1.SelectedKey
-                Dim fullpath = FO4UnifiedMaterial_Class.CorrectMaterialPath(sel).StripPrefix(prefix)
-                Selected_Shape.RelatedMaterial.path = fullpath
-                Lee_Materials()
-                Iniciado_Edit()
+                If Not String.IsNullOrEmpty(sel) Then
+                    Dim fullpath = FO4UnifiedMaterial_Class.CorrectMaterialPath(sel).StripPrefix(prefix)
+                    Selected_Shape.RelatedMaterial.path = fullpath
+                    Lee_Materials()
+                    Iniciado_Edit()
+                End If
             End If
         End Using
         If ComboBoxMaterials.SelectedItem IsNot Nothing AndAlso ComboBoxMaterials.SelectedItem.ToString() <> "" Then Lee_Comboselected_Material(Path.Combine(MaterialPathTextbox.Text, ComboBoxMaterials.SelectedItem).Correct_Path_Separator)
