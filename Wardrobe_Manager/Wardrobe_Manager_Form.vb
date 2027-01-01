@@ -3462,13 +3462,19 @@ Public Class Wardrobe_Manager_Form
             If preview_Control IsNot Nothing Then lightfirn.ActiveViewSize = preview_Control.ClientSize
             AddHandler lightfirn.LightsChanged, AddressOf OnLightRigChanged
             AddHandler lightfirn.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
+            AddHandler lightfirn.GlowCutoffChanged, AddressOf OnGlowCutoffChanged
             Try
                 lightfirn.ShowDialog(Me)
             Finally
                 RemoveHandler lightfirn.LightsChanged, AddressOf OnLightRigChanged
                 RemoveHandler lightfirn.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
+                RemoveHandler lightfirn.GlowCutoffChanged, AddressOf OnGlowCutoffChanged
             End Try
         End Using
+    End Sub
+
+    Private Sub OnGlowCutoffChanged()
+        If preview_Control IsNot Nothing AndAlso Not preview_Control.IsDisposed Then preview_Control.FrameForGlowCutoff()
     End Sub
 
     ''' <summary>La pestana Rendering toca cosas que NO se arreglan repintando (recalculo de normales,

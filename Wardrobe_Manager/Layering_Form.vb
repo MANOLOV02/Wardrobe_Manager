@@ -56,7 +56,7 @@ Public Class Layering_Form
     End Property
 
     Private Async Sub Layering_Form_Shown(sender As Object, e As EventArgs) Handles Me.Shown
-        Preview = New PreviewControl With {.Dock = DockStyle.Fill}
+        Preview = New PreviewControl With {.Dock = DockStyle.Fill, .FitsWholeEffects = True}            ' the pieces are read here: whole, whatever they are drawn with
         Preview.Intent.DrawEngineSkippedForEditing = True
         pnlPreview.Controls.Add(Preview)
         Preview.Model.SingleBoneSkinning = False      ' las prendas se miden con todos sus huesos
