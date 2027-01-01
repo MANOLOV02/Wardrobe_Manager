@@ -30,7 +30,6 @@ Partial Class Wardrobe_Manager_Form
     <System.Diagnostics.DebuggerStepThrough()>
     Private Sub InitializeComponent()
         components = New ComponentModel.Container()
-        Dim resources As System.ComponentModel.ComponentResourceManager = New System.ComponentModel.ComponentResourceManager(GetType(Wardrobe_Manager_Form))
         ComboboxPacks = New ComboBox()
         Label1 = New Label()
         Label2 = New Label()
@@ -1499,7 +1498,6 @@ Partial Class Wardrobe_Manager_Form
         AutoScroll = True
         ClientSize = New Size(1491, 701)
         Controls.Add(SplitPrincipal_1)
-        Icon = CType(resources.GetObject("$this.Icon"), Icon)
         KeyPreview = True
         MinimumSize = New Size(1024, 714)
         Name = "Wardrobe_Manager_Form"

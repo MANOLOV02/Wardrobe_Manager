@@ -72,9 +72,8 @@ Public Module LooksMenuSliders
     '''     La direccion es la SEGURA (no emitimos ⇒ no pisamos nada) y cuesta un slider ausente.
     '''     Es la direccion que hay que preferir, justamente porque fallar del otro lado PISA.
     '''   • De menos: LoadBodyGenSliders abre con BSResourceNiBinaryStream, o sea que tambien levanta
-    '''     un sliders.json EMPAQUETADO EN BA2. ✅ CERRADO: <see cref="ReadForeignSlidersFromArchives"/>
-    '''     hace la segunda pasada por FilesDictionary_class, que aplica la misma precedencia
-    '''     suelto-sobre-archive que el motor.
+    '''     un sliders.json EMPAQUETADO EN BA2. ✅ CERRADO: <see cref="DataFile"/> da el suelto y, si no hay,
+    '''     el del archivo que gana.
     ''' </summary>
     Public Sub Read_Looksmenu_Sliders()
         BSSliders = ReadForeignLooksMenuSliders()
@@ -114,68 +113,43 @@ Public Module LooksMenuSliders
     ''' </summary>
     Private Function ReadForeignLooksMenuSliders() As List(Of MorphdataTri)
         Dim result As New List(Of MorphdataTri)
-        Dim ourFolder As String = ""
-        Dim leidasDelDisco As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        Dim datos = Config_App.Current.FO4EDataPath
+        Dim nuestra = IO.Path.GetFileName(IO.Path.GetDirectoryName(Wardrobe_Manager_Form.Directorios.LooksMenuWMSliders))
+        ' The folders with a sliders.json, on the disk or in the dictionary; Loose is not one of them (the engine lists it on the disk).
+        Dim carpetas As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         Try
-            Dim ourFile = Wardrobe_Manager_Form.Directorios.LooksMenuWMSliders
-            Dim slidersRoot = IO.Path.GetDirectoryName(IO.Path.GetDirectoryName(ourFile))
-            ourFolder = IO.Path.GetFileName(IO.Path.GetDirectoryName(ourFile))
-            If Not String.IsNullOrEmpty(slidersRoot) AndAlso IO.Directory.Exists(slidersRoot) Then
+            Dim raiz = IO.Path.Combine(datos, F4eeSlidersRoot)
+            If IO.Directory.Exists(raiz) Then
                 ' 'dir' colisiona con la funcion Dir() del runtime de VB — no usar como iterador.
-                For Each sliderDir In IO.Directory.EnumerateDirectories(slidersRoot)
-                    Dim leaf = IO.Path.GetFileName(sliderDir)
-                    If leaf.Equals(ourFolder, StringComparison.OrdinalIgnoreCase) Then Continue For
-                    If leaf.Equals("Loose", StringComparison.OrdinalIgnoreCase) Then
-                        ' El motor escanea Loose\*.json sin depender de ningun plugin.
-                        For Each looseFile In IO.Directory.EnumerateFiles(sliderDir, "*.json")
-                            result.AddRange(DeserializeLooksMenuSliders(looseFile))
-                        Next
-                    Else
-                        Dim jsonPath = IO.Path.Combine(sliderDir, "sliders.json")
-                        If IO.File.Exists(jsonPath) Then
-                            leidasDelDisco.Add(leaf)
-                            result.AddRange(DeserializeLooksMenuSliders(jsonPath))
-                        End If
-                    End If
+                For Each sliderDir In IO.Directory.EnumerateDirectories(raiz)
+                    carpetas.Add(IO.Path.GetFileName(sliderDir))
                 Next
+                ' El motor escanea Loose\*.json sin depender de ningun plugin.
+                Dim sueltas = IO.Path.Combine(raiz, "Loose")
+                If IO.Directory.Exists(sueltas) Then
+                    For Each looseFile In IO.Directory.EnumerateFiles(sueltas, "*.json")
+                        result.AddRange(DeserializeLooksMenuSliders(looseFile))
+                    Next
+                End If
             End If
         Catch
             ' Best-effort: sin lista de ajenos el de-dupe queda mas conservador, no incorrecto.
         End Try
-
-        result.AddRange(ReadForeignSlidersFromArchives(ourFolder, leidasDelDisco))
-        Return result
-    End Function
-
-    ''' <summary>
-    ''' Segunda pasada: los <c>sliders.json</c> que viven DENTRO de un BA2/BSA. Los resuelve el
-    ''' FilesDictionary, que es el equivalente de WM al sistema de recursos del motor (y ya aplica la
-    ''' misma precedencia: un suelto le gana al archive). Se saltean las carpetas que la pasada de
-    ''' disco ya leyo — leerlas de nuevo desde el archive duplicaria la entrada Y le daria prioridad
-    ''' al archive sobre el suelto, al reves que el motor.
-    ''' Solo FO4: los additional sliders son de LooksMenu/f4ee y no existen en SSE.
-    ''' </summary>
-    Private Function ReadForeignSlidersFromArchives(ourFolder As String,
-                                                    leidasDelDisco As HashSet(Of String)) As List(Of MorphdataTri)
-        Dim result As New List(Of MorphdataTri)
-        If Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 Then Return result
-        Try
+        ' Solo FO4: los additional sliders son de LooksMenu/f4ee y no existen en SSE.
+        If Config_App.Current.Game = Config_App.Game_Enum.Fallout4 Then
             For Each key In FilesDictionary_class.GetFilteredKeys(F4eeSlidersRoot, {".json"})
-                If Not key.EndsWith("\sliders.json", StringComparison.OrdinalIgnoreCase) Then Continue For
-                Dim folder = IO.Path.GetFileName(IO.Path.GetDirectoryName(key))
-                If String.IsNullOrEmpty(folder) Then Continue For
-                If folder.Equals(ourFolder, StringComparison.OrdinalIgnoreCase) Then Continue For
-                ' Loose es filesystem puro para el motor: un json empaquetado ahi NO lo carga.
-                If folder.Equals("Loose", StringComparison.OrdinalIgnoreCase) Then Continue For
-                If leidasDelDisco.Contains(folder) Then Continue For
-
-                Dim bytes = FilesDictionary_class.GetBytes(key)
-                If bytes Is Nothing OrElse bytes.Length = 0 Then Continue For
-                result.AddRange(DeserializeLooksMenuSlidersJson(bytes))
+                If key.EndsWith("\sliders.json", StringComparison.OrdinalIgnoreCase) Then carpetas.Add(IO.Path.GetFileName(IO.Path.GetDirectoryName(key)))
             Next
-        Catch
-            ' Best-effort, igual que la pasada de disco.
-        End Try
+        End If
+        carpetas.Remove(nuestra)
+        carpetas.Remove("Loose")
+        For Each carpeta In carpetas
+            Try
+                result.AddRange(DeserializeLooksMenuSlidersJson(DataFile.TryReadBytes(IO.Path.Combine(F4eeSlidersRoot, carpeta, "sliders.json"), datos, "WM-SLIDERS")))
+            Catch
+                ' Best-effort, one file at a time.
+            End Try
+        Next
         Return result
     End Function
 

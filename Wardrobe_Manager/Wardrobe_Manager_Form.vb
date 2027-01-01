@@ -1061,9 +1061,17 @@ Public Class Wardrobe_Manager_Form
             OSP_Project_Class.Default_Memory_Pause = prevPausa
         End Try
     End Sub
+    ''' <summary>A line of the «Delete» question per selected project with a folder of materials of its own (PrecombinedProject): they are kept, because the NIF it built, and the project
+    ''' under its new name when it was renamed, go on using them.</summary>
+    Private Shared Function MaterialesQueQuedan(lista As System.Windows.Forms.ListView) As String
+        Dim quedan = lista.SelectedItems.Cast(Of ListViewItem)().Select(Function(it) DirectCast(it.Tag, SliderSet_Class).Nombre).
+            Where(Function(n) Not String.IsNullOrWhiteSpace(n) AndAlso IO.Directory.Exists(IO.Path.Combine(Directorios.Fallout4data, "Materials", n)))
+        Return String.Concat(quedan.Select(Function(n) vbCrLf & $"Materials kept: Materials\{n}."))
+    End Function
+
     Private Sub ButtonDelete_Click_1(sender As Object, e As EventArgs) Handles ButtonDelete.Click
         Empieza_Procesos(ListViewTargets.SelectedItems.Count * 2)
-        If MsgBox("Are you sure you want to delete " + ListViewTargets.SelectedIndices.Count.ToString + " items?", vbCritical + vbOKCancel, "Confirm") = MsgBoxResult.Ok Then
+        If MsgBox("Are you sure you want to delete " + ListViewTargets.SelectedIndices.Count.ToString + " items?" + MaterialesQueQuedan(ListViewTargets), vbCritical + vbOKCancel, "Confirm") = MsgBoxResult.Ok Then
             Dim toremove(ListViewTargets.SelectedItems.Count - 1) As ListViewItem
             ListViewTargets.SelectedItems.CopyTo(toremove, 0)
             For Each it In toremove
@@ -1366,7 +1374,7 @@ Public Class Wardrobe_Manager_Form
     Private Sub ShowLoadIssuesDialog(issues As IReadOnlyList(Of ProjectLoadIssue))
         If IsNothing(issues) OrElse issues.Count = 0 Then Exit Sub
 
-        Using frm As New Form With {
+        Using frm As New IconFormBase With {
             .Text = "Load issues",
             .StartPosition = FormStartPosition.CenterParent,
             .FormBorderStyle = FormBorderStyle.Sizable,
@@ -3118,7 +3126,7 @@ Public Class Wardrobe_Manager_Form
 
     Private Sub ButtonDeleteSource_Click(sender As Object, e As EventArgs) Handles ButtonDeleteSource.Click
         Empieza_Procesos(ListViewSources.SelectedItems.Count * 2)
-        If MsgBox("Are you sure you want to delete " + ListViewSources.SelectedIndices.Count.ToString + " items?", vbCritical + vbYesNo, "Confirm") = MsgBoxResult.Yes Then
+        If MsgBox("Are you sure you want to delete " + ListViewSources.SelectedIndices.Count.ToString + " items?" + MaterialesQueQuedan(ListViewSources), vbCritical + vbYesNo, "Confirm") = MsgBoxResult.Yes Then
             Dim toremove(ListViewSources.SelectedItems.Count - 1) As ListViewItem
             ListViewSources.SelectedItems.CopyTo(toremove, 0)
             For Each it In toremove

@@ -18,7 +18,7 @@
     <MyType>WindowsForms</MyType>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Configurations>Debug;Release;Publish</Configurations>
-    <ApplicationIcon>Tif-Image.ICO</ApplicationIcon>
+    <ApplicationIcon>WardrobeManager.ico</ApplicationIcon>
   </PropertyGroup>
 
   <!-- Identidad que ve el usuario: Propiedades del archivo en Windows y el volcado de ensamblados
@@ -62,9 +62,6 @@
 	  <None Remove="backup_unlinked_files_2026-04-05.zip" />
 	  <None Remove="SRC.zip" />
 	  <None Remove="src2.zip" />
-	</ItemGroup>
-	<ItemGroup>
-	  <Content Include="Tif-Image.ICO" />
 	</ItemGroup>
 
   <PropertyGroup>

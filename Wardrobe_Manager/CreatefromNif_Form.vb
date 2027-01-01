@@ -13,6 +13,8 @@ Public Class Create_from_Nif_Form
     Private Selected_OSP As New OSP_Project_Class
     Private selected_slider As New SliderSet_Class(Selected_OSP)
     Private HasSaved As Boolean = False
+    ''' <summary>Fallout 4's precombined meshes: the .csg read so far (PrecombinedLaw), one for the program.</summary>
+    Private Shared ReadOnly _precombinados As New PrecombinedStore()
 
     Sub New()
 
@@ -53,6 +55,8 @@ Public Class Create_from_Nif_Form
     End Sub
 
     Private Sub DictionaryPicker_Control1_OkClicked() Handles DictionaryPicker_Control1.OkClicked
+        ' The project of a precombined mesh, until its .osp is written: what fails before takes its new materials away
+        Dim comun As PrecombinedProject = Nothing
         Try
             If IsNothing(selected_slider) Then Exit Sub
             If selected_slider.Unreadable_NIF Then Throw New Exception("Unreadable NIF")
@@ -81,6 +85,16 @@ Public Class Create_from_Nif_Form
             If IO.File.Exists(OSPFIle) Then Throw New Exception("OSP File already exist")
             Dim New_Nif = Path.Combine(Wardrobe_Manager_Form.Directorios.ShapedataRoot, nombreProyecto, nombreProyecto + ".nif")
             Dim New_osd = Path.Combine(Wardrobe_Manager_Form.Directorios.ShapedataRoot, nombreProyecto, nombreProyecto + ".osd")
+
+            ' A precombined mesh of Fallout 4: a common mesh is made on a copy, and what is seen is not touched. Its materials are asked for before anything is written
+            If selected_slider.NIFContent.PrecombinedView Then
+                comun = New PrecombinedProject(selected_slider.NIFContent, nombreProyecto)
+                Dim reparo = comun.Refusal(Wardrobe_Manager_Form.Directorios.Fallout4data)
+                If reparo IsNot Nothing Then
+                    MsgBox(reparo, vbExclamation, "No project created")      ' the user can change it: said as NoUsableShapesNotice's, not as an error
+                    Exit Sub
+                End If
+            End If
 
             If Directory.Exists(Path.GetDirectoryName(New_Nif)) = False Then
                 Directory.CreateDirectory(Path.GetDirectoryName(New_Nif))
@@ -114,7 +128,9 @@ Public Class Create_from_Nif_Form
             End If
             ' Con copia: alta de un proyecto nuevo desde el editor, dato del usuario. `Overwrite:=True`
             ' porque la pregunta ya se hizo arriba — si quedara en False preguntaría DOS VECES.
-            selected_slider.NIFContent.Save_As_Manolo_ConCopia(New_Nif, True)
+            comun?.WriteMaterials(Wardrobe_Manager_Form.Directorios.Fallout4data)
+            Dim mesh = If(comun?.Nif, selected_slider.NIFContent)
+            mesh.Save_As_Manolo_ConCopia(New_Nif, True)
             If smpXmlPath IsNot Nothing Then
                 ' ⛔ NO `File.WriteAllText`: CREATE_ALWAYS sobre un destino OCULTO da ACCESS_DENIED. Con
                 ' copia, igual que el sidecar de física que escribe `Save_Shapedatas`: es dato del
@@ -136,15 +152,18 @@ Public Class Create_from_Nif_Form
             selected_slider.DataFolderValue = nombreProyecto
             selected_slider.SourceFileValue = nombreProyecto + ".nif"
             Selected_OSP.Save_Pack_As(OSPFIle, False)
+            Dim nuevos = If(comun Is Nothing, 0, comun.NewMaterials)
+            comun = Nothing
             selected_slider.BypassDiskShapeDataLoad = False
             selected_slider.ShapeDataLoaded = False
             selected_slider.LastShapeDataSignature = ""
             selected_slider.Unreadable_NIF = False
             selected_slider.Unreadable_Project = False
             Me.HasSaved = True
-            MsgBox("Project created", vbInformation, "Success")
+            MsgBox("Project created" & If(nuevos = 0, "", $". New materials in Materials\{nombreProyecto}: {nuevos}"), vbInformation, "Success")
 
         Catch ex As Exception
+            comun?.UndoMaterials()
             MsgBox("Error creating project:" + ex.ToString, vbCritical, "Error")
         End Try
     End Sub
@@ -238,6 +257,7 @@ Public Class Create_from_Nif_Form
                 If Not ver.IsFO4 Then
                     MsgBox("Current nif does not match Fallout 4, and automatic optimization to Fallout 4 is not supported.", MsgBoxStyle.Critical, "Warning")
                 End If
+                PrecombinedLaw.Fill(selected_slider.NIFContent, _precombinados)
 
             End If
 
@@ -421,7 +441,10 @@ Public Class Create_from_Nif_Form
     ''' the loader takes none of (TakesShape). The cause is the library's (NifRenderableShape.UntakenShapeSummary: the frame notice's
     ''' reasons, each with its count), so the message names it.</summary>
     Private Function NoUsableShapesNotice() As String
-        If selected_slider Is Nothing OrElse selected_slider.Unreadable_NIF OrElse selected_slider.Shapes.Count > 0 Then Return Nothing
+        If selected_slider Is Nothing OrElse selected_slider.Unreadable_NIF Then Return Nothing
+        Dim vacia = PrecombinedProject.WhyNot(selected_slider.NIFContent)      ' a precombined shape without geometry: all of them, or no project
+        If vacia IsNot Nothing Then Return vacia
+        If selected_slider.Shapes.Count > 0 Then Return Nothing
         Dim causas = NifRenderableShape.UntakenShapeSummary(selected_slider.NIFContent)
         If causas = "" Then Return "This NIF has no shapes: no project created."
         Return $"This NIF has no shapes the app can use ({causas}): no project created."

@@ -44,11 +44,10 @@ Public NotInheritable Class ShapeRenameHelper
         If String.IsNullOrWhiteSpace(nombre) Then Return "The name cannot be empty."
         If Not String.Equals(nombre, nombre.Trim(), StringComparison.Ordinal) Then Return "The name cannot start or end with spaces."
         If nombre.IndexOfAny({"\"c, "/"c}) >= 0 Then Return "The name cannot contain '\' or '/'."
-        Dim latin1 = Text.Encoding.Latin1
-        If Not String.Equals(latin1.GetString(latin1.GetBytes(nombre)), nombre, StringComparison.Ordinal) Then
+        If Not Nifcontent_Class_Manolo.TextFits(nombre) Then
             Return "The name can only use Latin-1 characters (NIF files store shape names in that encoding)."
         End If
-        If latin1.GetByteCount(nombre) > 255 Then Return "The name is longer than 255 characters (limit of the .tri format)."
+        If Text.Encoding.Latin1.GetByteCount(nombre) > 255 Then Return "The name is longer than 255 characters (limit of the .tri format)."
         ' The project's one law of a shape name in use (SliderSet_Class.ShapeNameInProject / ShapeNameInNif, ola 7g): a set-aside
         ' shape (UntakenShapes) is a project shape too.
         If ss.ShapeNameInProject(nombre, propia) Then
